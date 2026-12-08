@@ -32,6 +32,10 @@ The invited client interview lives at `/portal/indago/interview`. Migration `000
 
 Migration `0008_facilitators` adds a member flag that defaults to `false`. After Everest confirms the approved Greatstone facilitator email addresses, an administrator can set each named member with `UPDATE indago.members SET facilitator = true WHERE email = lower('approved-address@example.com');`. Keep client members at `false`. Open access always receives the client view. Before rolling back `0008_facilitators`, export any facilitator assignments because the rollback drops the column.
 
+## CICE survey platform (GRE-7899, screens)
+
+The survey screens live in `src/cice/` and mount at `/portal/indago/surveys`. They call their own API at `/api/cice/*` (Mason's server work on GRE-7883; the contract is "API shape draft 3"). The route refuses open access and needs invited sign-in; navigation comes from `GET /api/cice/me`, and the server enforces every permission. `/demo/surveys` shows the same screens on invented fixtures from `src/cice/fixtures.mjs`, with `?role=admin|researcher|supervisor|interviewer|client_viewer` to pick a role. Until each server route lands, the screens are tested against those fixtures only. The Plus Jakarta Sans font is bundled under its OFL licence (`src/cice/fonts/`).
+
 ## Source import
 
 The three source instruments and approved v1 HTML stay outside Git. `scripts/prepare-import.py` reads both workbooks by sheet name, checks the toolkit document and extracts the v1 Toolkit state. It validates 41 work packages, 6 gates, 140 findings and 31 requests, then writes a private SQL import file. The workbook attachment labels are reversed, so sheet names determine their roles.

@@ -1,6 +1,7 @@
 // Demo page: the screens on MADE-UP data, with no sign-in and no database.
 // Add ?viewer to the address to see the read-only Viewer role, and ?facilitator
-// to see the facilitator-only guidance (GRE-1942).
+// to see the facilitator-only guidance (GRE-1942). /demo/surveys shows the CICE survey screens on
+// invented fixtures; ?role=admin|researcher|supervisor|interviewer|client_viewer picks the role.
 import React, { useMemo, useReducer, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import IndagoApp from '../src/indago/IndagoApp.jsx';
@@ -8,6 +9,10 @@ import { demoState } from '../src/indago/fixture/demo-state.mjs';
 import { demoNorthStar as template } from '../src/indago/fixture/demo-north-star.mjs';
 import { reduce, bindActions } from '../src/indago/model/local-store.mjs';
 import Interview, { makePreviewInterviewApi } from '../src/indago/Interview.jsx';
+import CiceApp from '../src/cice/CiceApp.jsx';
+import { makeCiceApi } from '../src/cice/api.mjs';
+import { FIXTURE_ROLES, makeFixtureFetch } from '../src/cice/fixtures.mjs';
+import { ROLE_LABELS } from '../src/cice/nav.mjs';
 
 const previewInterviewApi = makePreviewInterviewApi();
 
@@ -69,6 +74,19 @@ function Demo() {
   return <IndagoApp store={{ state, canEdit, facilitator, actions, files, fileActions, northStar, northStarActions }} status={<span className="badge">Demo data</span>} />;
 }
 
-createRoot(document.getElementById('root')).render(location.pathname.includes('/interview')
+function DemoSurveys() {
+  const asked = new URLSearchParams(location.search).get('role');
+  const role = FIXTURE_ROLES.includes(asked) ? asked : 'researcher';
+  const api = useMemo(() => makeCiceApi(makeFixtureFetch({ role })), [role]);
+  const roleSwitch = <label className="cice-role-switch">Preview as
+    <select value={role} onChange={event => { location.search = `?role=${event.target.value}`; }}>
+      {FIXTURE_ROLES.map(value => <option key={value} value={value}>{ROLE_LABELS[value]}</option>)}
+    </select>
+  </label>;
+  return <CiceApp api={api} base="/demo/surveys" preview roleSwitch={roleSwitch} />;
+}
+
+const page = location.pathname;
+createRoot(document.getElementById('root')).render(page.includes('/interview')
   ? <Interview api={previewInterviewApi} preview onExit={() => { location.href = '/demo/'; }} />
-  : <Demo />);
+  : page.startsWith('/demo/surveys') ? <DemoSurveys /> : <Demo />);

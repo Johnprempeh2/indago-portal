@@ -6,6 +6,11 @@ import IndagoApp from './indago/IndagoApp.jsx';
 import { isFacilitator, visibleHistory } from './indago/model/audience.mjs';
 import GreatstoneFooter from './indago/GreatstoneFooter.jsx';
 import Interview from './indago/Interview.jsx';
+import CiceApp from './cice/CiceApp.jsx';
+import { makeCiceApi } from './cice/api.mjs';
+import { BASE as SURVEYS_BASE } from './cice/nav.mjs';
+
+const ciceApi = makeCiceApi();
 
 const interviewApi = (() => {
   const api = makeIndagoApi();
@@ -27,15 +32,18 @@ export default function App() {
   if (openAccess === 'error') return <main className="portal-ui state" role="alert">Access could not be checked. Reload and try again.</main>;
   if (openAccess === null) return <main className="portal-ui state" aria-busy="true">Checking access…</main>;
   const interviewRoute = typeof location !== 'undefined' && location.pathname.endsWith('/interview');
+  const surveysRoute = typeof location !== 'undefined' && (location.pathname === SURVEYS_BASE || location.pathname.startsWith(`${SURVEYS_BASE}/`));
   if (interviewRoute && openAccess) return <main className="portal-ui state" role="alert">The interview requires invited sign-in.</main>;
+  if (surveysRoute && openAccess) return <main className="portal-ui state" role="alert">The survey platform requires invited sign-in.</main>;
   if (openAccess) return <Workspace key="open-access" openAccess />;
   if (isPending) return <main className="portal-ui state" aria-busy="true">Checking access…</main>;
-  if (!session) return <SignIn />;
+  if (!session) return <SignIn callbackURL={surveysRoute ? SURVEYS_BASE : '/portal/indago'} />;
+  if (surveysRoute) return <CiceApp api={ciceApi} onSignOut={() => authClient.signOut()} />;
   if (interviewRoute) return <Interview api={interviewApi} onExit={() => { location.href = '/portal/indago'; }} />;
   return <Workspace key={session.user.id} />;
 }
 
-function SignIn() {
+function SignIn({ callbackURL = '/portal/indago' }) {
   const [email, setEmail] = useState('');
   const [message, setMessage] = useState('');
   const [preview, setPreview] = useState(null);
@@ -50,7 +58,7 @@ function SignIn() {
   async function submit(event) {
     event.preventDefault();
     setMessage('Sending your sign-in link…');
-    const { error } = await authClient.signIn.magicLink({ email: email.trim(), callbackURL: '/portal/indago' });
+    const { error } = await authClient.signIn.magicLink({ email: email.trim(), callbackURL });
     setMessage(error ? 'We could not send the link. Try again or contact your portal administrator.' : 'Check your email for the sign-in link.');
   }
   async function submitPreview(event) {
