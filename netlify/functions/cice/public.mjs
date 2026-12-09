@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { checkAnswers, flow, quotaFor } from '../../../src/cice/logic.mjs';
-import { fail, json } from './api.mjs';
+import { closedAt, fail, json } from './http.mjs';
 
 // Web link and QR self-completion, no sign-in (contract "API shape" draft 3 on GRE-7883, section 6, "Web link and QR").
 // Requests run as role cice_public with the link's token set, so row-level security shows only that active link,
@@ -50,7 +50,7 @@ export const resumeCookie = (token, key) =>
 export const callerKey = (scope, ip) => `${scope}:${sha256(`cice-public:${ip || 'unknown'}`).slice(0, 40)}`;
 
 async function linkState(client) {
-  const row = (await client.query(`SELECT l.id, l.kind, l.channel, s.id AS survey_id, s.name, s.status,
+  const row = (await client.query(`SELECT l.id, l.kind, l.channel, s.id AS survey_id, s.name, s.status, s.closes::text AS closes,
       c.name AS client_name, c.accent, c.logo_url
     FROM cice.links l JOIN cice.surveys s ON s.id = l.survey_id JOIN cice.clients c ON c.id = s.client_id
     WHERE l.id = cice.public_link()`)).rows[0];
@@ -156,7 +156,9 @@ export async function handlePublic(request, client, token, action) {
   try {
     const link = await linkState(client);
     if (!link) return notFound();
-    if (link.status === 'closed') return closed();
+    // Closed by a researcher, or past the end of its closing date.
+    const ends = closedAt({ closes: link.closes });
+    if (link.status === 'closed' || (ends && ends.getTime() <= Date.now())) return closed();
     if (!action && request.method === 'GET') return await getSurvey(client, link);
     if (action === 'start' && request.method === 'POST') return await start(request, client, link, token);
     if (action === 'save' && request.method === 'POST') return await save(request, client, link);
