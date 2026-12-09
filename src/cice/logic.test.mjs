@@ -206,6 +206,14 @@ test('checkAnswers refuses unasked, unknown, out-of-range and missing answers', 
   assert.equal(problems[0].path, 'answers.q99');
 });
 
+test('checkAnswers with quota counts does not require questions after a full quota ends the interview', () => {
+  const def = survey();
+  def.questions.find(question => question.id === 'q6').required = true;
+  assert.ok(messages(checkAnswers(def, { q1: 2 })).includes('q6 is required.'));
+  assert.deepEqual(checkAnswers(def, { q1: 2 }, { Q1: 50 }), []);
+  assert.deepEqual(checkAnswers(def, { q1: 2 }, { Q1: 49 }), checkAnswers(def, { q1: 2 }));
+});
+
 test('quotaFor counts only answers on the path', () => {
   const def = survey();
   def.quotas.push({ id: 'Q2', label: 'Unhappy', target: 10, when: { question: 'q5', row: 'r2', op: 'lte', value: 2 }, onFull: 'continue' });

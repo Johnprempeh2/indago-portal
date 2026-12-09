@@ -464,10 +464,11 @@ function answerProblem(def, question, value, answers) {
 }
 
 // Problems with a finished interview's answers. The server runs this on every sync and web submission and refuses
-// the interview (422 invalid_answers) when there are any.
-export function checkAnswers(def, answers) {
+// the interview (422 invalid_answers) when there are any. With `quotaCounts`, the path stops where a full quota ends
+// the interview, so the questions after that point are not required.
+export function checkAnswers(def, answers, quotaCounts) {
   if (!isObject(answers)) return [problem('answers', 'The answers are missing.')];
-  const run = walk(def, answers, null, { done: true });
+  const run = walk(def, answers, quotaCounts ?? null, { done: true });
   const loops = loopsOf(def);
   const blocks = new Map([...loops.values()].map(block => [block.id, block]));
   const asked = new Set(run.steps.filter(step => step.shown).map(step => (step.block ? `${step.block.id}.${step.iteration}.${step.question.id}` : step.question.id)));

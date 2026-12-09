@@ -1,5 +1,5 @@
 // Runs the CICE routes against a real database with row-level security. Needs CICE_TEST_DATABASE_URL pointing at a
-// DISPOSABLE database with migrations 0001 to 0014 applied: it empties schema cice first. Skipped without it.
+// DISPOSABLE database with migrations 0001 to 0015 applied: it empties schema cice first. Skipped without it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';

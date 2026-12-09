@@ -1,6 +1,7 @@
 import { db } from './lib/db.mjs';
 import { auth } from './lib/auth.mjs';
 import { fail, handleCice } from './cice/api.mjs';
+import { LIMITS, TOKEN, callerKey, handlePublic } from './cice/public.mjs';
 
 // CICE survey platform: its own members, schema and role (contract draft 3, section 1). Not dispatched from indago.mjs,
 // so a CICE-only account never passes the portal's indago.members check.
@@ -47,10 +48,52 @@ async function sendInvite(email, headers) {
   }
 }
 
-export default async function handler(request) {
-  // Release 1 is invited sign-in only: open access refuses every CICE route.
+// Public web link and QR routes: no session. Runs as cice_public with the link's token set, after the rate limit.
+export async function withPublicLink(token, ip, action, work, pool = db.pool) {
+  const client = await pool.connect();
+  let result;
+  try {
+    // The rate limit commits on its own, so refused and failed calls (a guessed token, say) still count.
+    await client.query('BEGIN');
+    await client.query('SET LOCAL ROLE cice_public');
+    const limits = [['any', LIMITS.any], ...(action === 'start' ? [['start', LIMITS.start]] : [])];
+    let allowed = true;
+    for (const [scope, limit] of limits) {
+      const hit = await client.query('SELECT cice.public_hit($1, $2, $3) AS ok', [callerKey(scope, ip), limit.hits, limit.seconds]);
+      allowed &&= hit.rows[0].ok;
+    }
+    await client.query('COMMIT');
+    if (!allowed) return fail(429, 'rate_limited', 'Too many tries from this connection. Wait a few minutes and try again.');
+
+    await client.query('BEGIN');
+    await client.query('SET LOCAL ROLE cice_public');
+    await client.query("SELECT set_config('cice.link_token', $1, true)", [token]);
+    result = await work(client);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.code === '23505' || error.code === '23514' || error.code === '23503') {
+      return fail(409, 'stale', 'This response changed in another tab. Open the survey link again.');
+    }
+    console.error('CICE public request failed', error.code || error.name);
+    return fail(500, 'server_error', 'The survey could not be saved just now. Try again.');
+  } finally {
+    client.release();
+  }
+  return result;
+}
+
+export default async function handler(request, context) {
+  // Release 1 is invited sign-in only: open access refuses every CICE route, the public ones included.
   if (process.env.INDAGO_OPEN_ACCESS === 'true') return fail(403, 'open_access', 'Invited sign-in is required.');
   const route = new URL(request.url).pathname.replace(/^\/api\/cice\/?/, '');
+  const publicRoute = route.match(/^public\/([^/]+)(?:\/(start|save))?\/?$/);
+  if (route.startsWith('public/') || route === 'public') {
+    if (!publicRoute || !TOKEN.test(publicRoute[1])) return fail(404, 'not_found', 'This survey link is not available.');
+    const [, token, action] = publicRoute;
+    const ip = context?.ip || request.headers.get('x-nf-client-connection-ip');
+    return withPublicLink(token, ip, action, client => handlePublic(request, client, token, action));
+  }
   const session = await auth.api.getSession({ headers: request.headers });
   return withCiceMember(session, (client, member) =>
     handleCice(request, client, member, route, { sendInvite: email => sendInvite(email, request.headers) }));
