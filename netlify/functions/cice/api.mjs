@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { SCHEMA, validate } from '../../../src/cice/logic.mjs';
 import { BadRequest, bodyOf as readBody, fail, json } from './http.mjs';
-import { handleDashboard } from './dashboard.mjs';
+import { handleClient, handleDashboard } from './dashboard.mjs';
 import { handleField, handleProgress } from './field.mjs';
 import { FORMAT_NAMES, createExport, handleExports } from './exports.mjs';
 
@@ -102,6 +102,7 @@ const CHANGE_TEXT = {
   link_off: d => `Switched off the link ${d.label}`,
   export: d => `Started ${d.labels === 'labels' ? 'a labelled' : 'a coded'} ${FORMAT_NAMES[d.format] ?? ''} export of ${d.version ? `version ${d.version}` : 'every version'}`,
   export_download: d => `Downloaded the ${FORMAT_NAMES[d.format] ?? ''} export`,
+  client_view: d => `Viewed the client dashboard${d.cut ? ` cut by ${d.cut}` : ''}`,
   team: d => `Set the team: ${d.interviewers} interviewer${d.interviewers === 1 ? '' : 's'}, ${d.supervisors} supervisor${d.supervisors === 1 ? '' : 's'}`,
 };
 export const describeChange = (action, detail = {}) => (CHANGE_TEXT[action] || (() => action))(detail);
@@ -442,6 +443,7 @@ export async function handleCice(request, client, member, route, deps = {}) {
     if (parts[0] === 'surveys') return await handleSurveys(request, client, member, parts, url, deps);
     if (parts[0] === 'field') return await handleField(request, client, member, parts);
     if (parts[0] === 'exports') return await handleExports(request, client, member, parts, deps);
+    if (parts[0] === 'client') return await handleClient(request, client, member, parts, url);
     return notFound();
   } catch (error) {
     if (error instanceof BadRequest) {
