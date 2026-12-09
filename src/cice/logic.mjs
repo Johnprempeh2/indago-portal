@@ -400,6 +400,18 @@ export function quotaFor(def, answers = {}) {
   return listOf(def, 'quotas').filter(quota => evaluate(quota.when, seen)).map(quota => quota.id);
 }
 
+// Every choice a question can have, hidden and carried-forward ones included. Exports use these as value labels.
+export const choicesOf = (def, questionId) => allChoices(def, byId(def, questionId)).map(({ code, label }) => ({ code, label }));
+
+// The loop a question repeats in, with every choice it can repeat for in choice order; null outside a loop.
+// Exports make one set of variables per iteration.
+export function loopFor(def, questionId) {
+  const block = loopsOf(def).get(questionId);
+  if (!block) return null;
+  const limit = Array.isArray(block.codes) ? block.codes : null;
+  return { id: block.id, over: block.over, iterations: choicesOf(def, block.over).filter(choice => !limit || limit.includes(choice.code)) };
+}
+
 function shownReason(def, { question, view, block, iteration }) {
   const rule = listOf(def, 'rules').find(item => item.kind === 'display' && item.target === question.id);
   if (rule) return { kind: 'display', ruleId: rule.id, text: `Shown by ${rule.id}: ${describe(def, rule.when)}` };

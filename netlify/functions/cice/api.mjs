@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { SCHEMA, validate } from '../../../src/cice/logic.mjs';
 import { BadRequest, bodyOf as readBody, fail, json } from './http.mjs';
 import { handleField, handleProgress } from './field.mjs';
+import { FORMAT_NAMES, createExport, handleExports } from './exports.mjs';
 
 // Routes under /api/cice for signed-in CICE members (contract "API shape" draft 3 on GRE-7883, section 6).
 // Row-level security in schema cice is the boundary; the role checks here give the screens clear answers.
@@ -98,11 +99,13 @@ const CHANGE_TEXT = {
   links: d => `Made ${d.count} ${d.kind === 'single_use' ? 'single-use' : 'open'} ${d.channel === 'qr' ? 'QR' : 'web'} link${d.count === 1 ? '' : 's'}: ${d.label}`,
   link_on: d => `Switched on the link ${d.label}`,
   link_off: d => `Switched off the link ${d.label}`,
+  export: d => `Started ${d.labels === 'labels' ? 'a labelled' : 'a coded'} ${FORMAT_NAMES[d.format] ?? ''} export of ${d.version ? `version ${d.version}` : 'every version'}`,
+  export_download: d => `Downloaded the ${FORMAT_NAMES[d.format] ?? ''} export`,
   team: d => `Set the team: ${d.interviewers} interviewer${d.interviewers === 1 ? '' : 's'}, ${d.supervisors} supervisor${d.supervisors === 1 ? '' : 's'}`,
 };
 export const describeChange = (action, detail = {}) => (CHANGE_TEXT[action] || (() => action))(detail);
 
-async function handleSurveys(request, client, member, parts, url) {
+async function handleSurveys(request, client, member, parts, url, deps) {
   const role = member.role;
   const [, id, sub, subId] = parts;
   if (parts.length === 1) {
@@ -179,6 +182,8 @@ async function handleSurveys(request, client, member, parts, url) {
     if (request.method === 'PUT') return putTeam(client, member, id, await bodyOf(request));
     return notFound();
   }
+
+  if (sub === 'exports' && parts.length === 3 && request.method === 'POST') return createExport(request, client, member, id, deps);
 
   if (!BUILD.includes(role)) return request.method === 'GET' ? notFound() : forbidden();
 
@@ -432,8 +437,9 @@ export async function handleCice(request, client, member, route, deps = {}) {
     }
     if (parts[0] === 'clients') return await handleClients(request, client, member, parts);
     if (parts[0] === 'members') return await handleMembers(request, client, member, parts, deps);
-    if (parts[0] === 'surveys') return await handleSurveys(request, client, member, parts, url);
+    if (parts[0] === 'surveys') return await handleSurveys(request, client, member, parts, url, deps);
     if (parts[0] === 'field') return await handleField(request, client, member, parts);
+    if (parts[0] === 'exports') return await handleExports(request, client, member, parts, deps);
     return notFound();
   } catch (error) {
     if (error instanceof BadRequest) {
