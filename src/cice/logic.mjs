@@ -795,6 +795,52 @@ function lockedProblems(def, locked) {
   return problems;
 }
 
+// The dashboard's measures (Release 2), each read from one question of its own type.
+export const MEASURES = { csat: 'csat', loyalty: 'loyalty', nps: 'nps' };
+const CUT_TYPES = new Set(['single', 'dropdown']);
+
+// What the dashboard reports on. `reporting: { csat?, loyalty?, nps? }` names the question for a measure; without it
+// a measure uses the only question of its type. The measures repeat together: one rating per interview, or one per
+// iteration when they sit in a loop (`loop`). A survey can be cut by a single or dropdown question asked once per
+// rating, or by the loop's iterations.
+export function reportingOf(def) {
+  const named = isObject(def?.reporting) ? def.reporting : {};
+  const measures = {};
+  for (const [measure, type] of Object.entries(MEASURES)) {
+    const only = questionsOf(def).filter(question => question.type === type);
+    const id = named[measure] ?? (only.length === 1 ? only[0].id : null);
+    measures[measure] = byId(def, id)?.type === type ? id : null;
+  }
+  const loopOf = id => loopFor(def, id)?.id ?? null;
+  const first = Object.values(measures).find(Boolean);
+  const loop = first ? loopOf(first) : null;
+  for (const measure of Object.keys(measures)) if (measures[measure] && loopOf(measures[measure]) !== loop) measures[measure] = null;
+  const block = listOf(def, 'loops').find(item => item.id === loop);
+  const cuts = [
+    ...(block ? [{ id: block.id, label: nonEmpty(block.label) ? block.label : block.id }] : []),
+    ...questionsOf(def).filter(question => CUT_TYPES.has(question.type) && [null, loop].includes(loopOf(question.id)))
+      .map(question => ({ id: question.id, label: String(question.text ?? question.id) })),
+  ];
+  return { measures, loop, cuts };
+}
+
+function reportingProblems(def, member) {
+  if (def.reporting === undefined) return [];
+  if (!isObject(def.reporting)) return [problem('reporting', 'Reporting must name the questions for csat, loyalty and nps.')];
+  const problems = [];
+  const places = new Set();
+  for (const [measure, id] of Object.entries(def.reporting)) {
+    const path = `reporting.${measure}`;
+    if (!Object.hasOwn(MEASURES, measure)) {
+      problems.push(problem(path, `The dashboard has no measure "${measure}". Use csat, loyalty or nps.`));
+    } else if (byId(def, id)?.type !== MEASURES[measure]) {
+      problems.push(problem(path, `The ${measure} measure needs a ${MEASURES[measure]} question.`));
+    } else places.add(member.get(id) ?? null);
+  }
+  if (places.size > 1) problems.push(problem('reporting', 'The dashboard measures must all be inside the same loop, or all outside loops.'));
+  return problems;
+}
+
 // Problems with a definition, each { severity, path, message }. Launch refuses any error; the builder shows all of
 // them as you edit. `locked` is the newest launched version, if there is one.
 export function validate(def, { locked } = {}) {
@@ -835,6 +881,7 @@ export function validate(def, { locked } = {}) {
   });
   (Array.isArray(def.rules) ? def.rules : []).forEach((rule, position) => problems.push(...ruleProblems(def, rule, position, ids, member)));
   (Array.isArray(def.quotas) ? def.quotas : []).forEach((quota, position) => problems.push(...quotaProblems(def, quota, position, ids, member)));
+  problems.push(...reportingProblems(def, member));
   if (isObject(locked)) problems.push(...lockedProblems(def, locked));
   return problems;
 }
