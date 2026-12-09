@@ -42,3 +42,7 @@ jobs:
             psql -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
           psql -v ON_ERROR_STOP=1 -f netlify/database/tests/client-interviews.sql
+      - name: Check CICE routes and row-level security
+        env:
+          CICE_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: node --test netlify/functions/cice/api.db.test.mjs
