@@ -11,8 +11,8 @@ export class CiceError extends Error {
   }
 }
 
-export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
-  const call = async (method, path, body) => {
+function caller(fetcher) {
+  return async (method, path, body) => {
     const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
@@ -30,6 +30,10 @@ export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
     }
     return result;
   };
+}
+
+export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
+  const call = caller(fetcher);
   const query = params => {
     const pairs = Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== '');
     return pairs.length ? `?${new URLSearchParams(pairs)}` : '';
@@ -53,8 +57,26 @@ export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
       ...(target ? { target: Number(target) } : {}),
       ...(closes ? { closes } : {}),
     }),
+    // Web links and QR codes (admins and researchers).
+    links: id => call('GET', `surveys/${encodeURIComponent(id)}/links`),
+    makeLinks: (id, { kind, channel, label, count }) => call('POST', `surveys/${encodeURIComponent(id)}/links`, {
+      kind, channel, label: label.trim(), ...(kind === 'single_use' ? { count: Number(count) } : {}),
+    }),
+    setLinkActive: (id, linkId, active) => call('PATCH', `surveys/${encodeURIComponent(id)}/links/${encodeURIComponent(linkId)}`, { active }),
     // Field tablet (interviewers only).
     assignments: () => call('GET', 'field/assignments'),
     sync: ({ deviceId, pendingCount, interviews }) => call('POST', 'field/sync', { deviceId, pendingCount, interviews }),
+  };
+}
+
+// The respondent's side of a web link or QR code: no sign-in. The server keeps a resume cookie for the link's own
+// path, and checks consent, one response per browser (one in all for a single-use link) and every answer.
+export function makePublicSurveyApi(fetcher = (...args) => fetch(...args)) {
+  const call = caller(fetcher);
+  const at = token => `public/${encodeURIComponent(token)}`;
+  return {
+    survey: token => call('GET', at(token)),
+    start: (token, resumeKey) => call('POST', `${at(token)}/start`, { consent: true, ...(resumeKey ? { resumeKey } : {}) }),
+    save: (token, { responseId, resumeKey, answers, done = false }) => call('POST', `${at(token)}/save`, { responseId, resumeKey, answers, done }),
   };
 }

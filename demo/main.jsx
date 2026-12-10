@@ -2,6 +2,7 @@
 // Add ?viewer to the address to see the read-only Viewer role, and ?facilitator
 // to see the facilitator-only guidance (GRE-1942). /demo/surveys shows the CICE survey screens on
 // invented fixtures; ?role=admin|researcher|supervisor|interviewer|client_viewer picks the role.
+// /demo/s/<token> is a respondent's web link page, on the fixtures' invented links.
 import React, { useMemo, useReducer, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import IndagoApp from '../src/indago/IndagoApp.jsx';
@@ -10,7 +11,9 @@ import { demoNorthStar as template } from '../src/indago/fixture/demo-north-star
 import { reduce, bindActions } from '../src/indago/model/local-store.mjs';
 import Interview, { makePreviewInterviewApi } from '../src/indago/Interview.jsx';
 import CiceApp from '../src/cice/CiceApp.jsx';
-import { makeCiceApi } from '../src/cice/api.mjs';
+import WebSurvey from '../src/cice/screens/WebSurvey.jsx';
+import { makeCiceApi, makePublicSurveyApi } from '../src/cice/api.mjs';
+import { linkTokenOf } from '../src/cice/weblink.mjs';
 import { FIXTURE_ROLES, makeFixtureFetch } from '../src/cice/fixtures.mjs';
 import { ROLE_LABELS } from '../src/cice/nav.mjs';
 
@@ -77,7 +80,7 @@ function Demo() {
 function DemoSurveys() {
   const asked = new URLSearchParams(location.search).get('role');
   const role = FIXTURE_ROLES.includes(asked) ? asked : 'researcher';
-  const api = useMemo(() => makeCiceApi(makeFixtureFetch({ role })), [role]);
+  const api = useMemo(() => makeCiceApi(makeFixtureFetch({ role, linkBase: `${location.origin}/demo/s/` })), [role]);
   const roleSwitch = <label className="cice-role-switch">Preview as
     <select value={role} onChange={event => { location.search = `?role=${event.target.value}`; }}>
       {FIXTURE_ROLES.map(value => <option key={value} value={value}>{ROLE_LABELS[value]}</option>)}
@@ -86,7 +89,12 @@ function DemoSurveys() {
   return <CiceApp api={api} base="/demo/surveys" preview roleSwitch={roleSwitch} />;
 }
 
+// The fixtures keep state in memory, so a respondent's answers here last until the page reloads.
+const demoPublicApi = makePublicSurveyApi(makeFixtureFetch({ role: 'researcher' }));
+
 const page = location.pathname;
-createRoot(document.getElementById('root')).render(page.includes('/interview')
+const demoToken = linkTokenOf(page);
+createRoot(document.getElementById('root')).render(demoToken ? <WebSurvey api={demoPublicApi} token={demoToken} storage={sessionStorage} preview />
+  : page.includes('/interview')
   ? <Interview api={previewInterviewApi} preview onExit={() => { location.href = '/demo/'; }} />
   : page.startsWith('/demo/surveys') ? <DemoSurveys /> : <Demo />);

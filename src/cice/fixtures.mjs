@@ -1,7 +1,7 @@
 // Invented fixtures in the shapes of "API shape draft 3" (GRE-7883), and a fake fetch that answers
 // /api/cice/* from them. Used by the tests and by /demo/surveys until each server route lands.
 // Every client, person and number here is made up.
-import { validate } from './logic.mjs';
+import { checkAnswers, flow, validate } from './logic.mjs';
 
 const CLIENTS = [
   { id: '0b6f2d1e-1c3a-4e1f-9a71-6d2a0c1e7a01', name: 'Harbour Bank (invented)', brand: { logoUrl: null, accent: '#0F5C8C' } },
@@ -106,6 +106,20 @@ const DEFINITIONS = [
   { draft: CLAIMS_V1, versions: [CLAIMS_V1] },
 ];
 
+// Invented links. Tokens are made up and only open on the demo and in tests.
+export const FIXTURE_TOKENS = {
+  poster: 'demoQrPosterMarketSquare00000001',
+  web: 'demoWebLinkBranchWave3000000002x',
+  claims: 'demoWebLinkClaimsJourney0000003x',
+  single: ['demoSingleUseEmailList0000000001', 'demoSingleUseEmailList0000000002', 'demoSingleUseEmailList0000000003'],
+};
+const LINKS = [
+  { survey: 0, token: FIXTURE_TOKENS.poster, kind: 'open', channel: 'qr', label: 'Market Square lobby poster', responses: 41 },
+  { survey: 0, token: FIXTURE_TOKENS.web, kind: 'open', channel: 'web', label: 'Branch receipt SMS', responses: 18, active: false },
+  ...FIXTURE_TOKENS.single.map((token, i) => ({ survey: 0, token, kind: 'single_use', channel: 'web', label: 'Email list, November', responses: i === 0 ? 1 : 0 })),
+  { survey: 3, token: FIXTURE_TOKENS.claims, kind: 'open', channel: 'web', label: 'Claims email footer', responses: 6 },
+];
+
 export const FIXTURE_ROLES = ['admin', 'researcher', 'supervisor', 'interviewer', 'client_viewer'];
 
 export function fixtureMe(role = 'researcher') {
@@ -128,7 +142,8 @@ const FINISHED = ['complete', 'screened_out', 'over_quota'];
 // status (401 sign_in, 403 open_access) so the tests can check the screens' error states.
 // options.concurrent makes someone else save each survey just before you do, to show the stale-save answer.
 // options.offline makes every call fail as a dropped connection does; it can be a function, read on each call.
-export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false, offline = false } = {}) {
+// options.linkBase is where link URLs point (the demo's own /demo/s/ page there).
+export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false, offline = false, linkBase = 'https://example.test/s/' } = {}) {
   const me = fixtureMe(role);
   const surveys = SURVEYS.map(survey => ({ ...survey }));
   const stored = new Map(SURVEYS.map((survey, i) => [survey.id, {
@@ -140,6 +155,14 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
     return { ...survey, draft: { definition: copy(draft) }, versions: versions.map(({ definition, ...meta }) => meta), quotaCounts: { ...QUOTA_COUNTS[survey.id] } };
   };
   const received = new Set();
+  const links = LINKS.map((link, i) => ({
+    id: `9d0c4f6a-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, surveyId: SURVEYS[link.survey].id, token: link.token,
+    kind: link.kind, channel: link.channel, label: link.label, active: link.active ?? true, responses: link.responses,
+    createdAt: '2026-11-20T09:00:00Z',
+  }));
+  const linkOut = ({ surveyId, ...link }) => ({ ...link, url: linkBase + link.token });
+  // Respondents' responses by resume key: { linkId, status, version }.
+  const respondents = new Map();
   const staff = ['admin', 'researcher', 'supervisor'].includes(role);
   const writer = ['admin', 'researcher'].includes(role);
   return async (url, init = {}) => {
@@ -155,6 +178,48 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
     if (method === 'GET' && path === 'me') return json(200, me);
     if (method === 'GET' && path === 'clients') {
       return json(200, role === 'client_viewer' ? CLIENTS.filter(c => c.id === me.memberships[0].clientId) : CLIENTS);
+    }
+    const open = path.match(/^public\/([^/]+)(?:\/(start|save))?$/);
+    if (open) {
+      const [, token, action] = open;
+      const link = links.find(l => l.token === token && l.active);
+      const survey = link && surveys.find(s => s.id === link.surveyId);
+      if (!survey || survey.status === 'draft') return fail(404, 'not_found', 'This survey link is not available.');
+      if (survey.status === 'closed') return fail(410, 'closed', 'This survey has closed. Thank you for your interest.');
+      const newest = stored.get(survey.id).versions.at(-1);
+      if (!action && method === 'GET') {
+        const client = CLIENTS.find(c => c.id === survey.clientId);
+        return json(200, { survey: { name: survey.name, brand: { name: client.name, ...client.brand } }, version: newest.number,
+          definition: copy(newest.definition), quotaCounts: { ...QUOTA_COUNTS[survey.id] } });
+      }
+      const own = respondents.get(body?.resumeKey);
+      if (action === 'start' && method === 'POST') {
+        if (body?.consent !== true) return fail(400, 'invalid_request', 'Consent is needed to start the survey.');
+        if (own && own.linkId === link.id) return own.status === 'partial' ? json(200, { responseId: own.id, resumeKey: body.resumeKey, version: own.version }) : fail(409, 'already_responded', 'You have already answered this survey. Thank you.');
+        if (link.kind === 'single_use' && (link.responses > 0 || [...respondents.values()].some(r => r.linkId === link.id))) {
+          return fail(409, 'already_responded', 'You have already answered this survey. Thank you.');
+        }
+        const resumeKey = `demo-resume-${crypto.randomUUID()}`.padEnd(43, 'x').slice(0, 43);
+        const id = crypto.randomUUID();
+        respondents.set(resumeKey, { id, linkId: link.id, status: 'partial', version: newest.number });
+        return json(201, { responseId: id, resumeKey, version: newest.number });
+      }
+      if (action === 'save' && method === 'POST') {
+        if (!own || own.id !== body.responseId || own.linkId !== link.id) return fail(404, 'not_found', 'This response was not found. Open the survey link again.');
+        if (own.status !== 'partial') return fail(409, 'already_responded', 'You have already answered this survey. Thank you.');
+        if (!body.done) return json(200, { ok: true, status: 'partial' });
+        const def = stored.get(survey.id).versions.find(v => v.number === own.version).definition;
+        const counts = { ...QUOTA_COUNTS[survey.id] };
+        const run = flow(def, body.answers, counts, { done: true });
+        const problems = checkAnswers(def, body.answers, run.status === 'over_quota' ? counts : undefined).filter(p => p.severity === 'error');
+        if (run.status === 'in_progress') problems.push({ severity: 'error', path: 'answers', message: 'The survey is not finished yet.' });
+        if (problems.length) return json(422, { error: 'Some answers need another look before you finish.', code: 'invalid_answers', problems });
+        own.status = run.status;
+        link.responses += 1;
+        if (run.status === 'complete') survey.achieved += 1;
+        return json(200, { ok: true, status: run.status });
+      }
+      return fail(404, 'not_found', 'This was not found.');
     }
     if (path.startsWith('field/')) {
       if (role !== 'interviewer') return fail(403, 'forbidden', 'Your role cannot do this.');
@@ -202,7 +267,7 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
       stored.set(survey.id, { draft: emptyDraft(), versions: [] });
       return json(201, survey);
     }
-    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions)(?:\/([^/]+))?)?$/);
+    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions|links)(?:\/([^/]+))?)?$/);
     if (!one) return fail(404, 'not_found', 'That route is not in this preview yet.');
     if (!staff) return fail(403, 'forbidden', 'Your role cannot open surveys.');
     const survey = surveys.find(s => s.id === one[1]);
@@ -213,6 +278,35 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
     if (sub === 'versions' && subId && method === 'GET') {
       const version = own.versions.find(v => String(v.number) === subId);
       return version ? json(200, copy(version)) : fail(404, 'not_found', 'This was not found.');
+    }
+    if (sub === 'links') {
+      // The server answers 404 to a supervisor's list and 403 to a supervisor's change.
+      if (!writer) return method === 'GET' ? fail(404, 'not_found', 'This was not found.') : fail(403, 'forbidden', 'Your role cannot do this.');
+      if (!subId && method === 'GET') return json(200, links.filter(l => l.surveyId === survey.id).map(linkOut));
+      if (survey.status === 'closed') return fail(409, 'survey_closed', 'This survey is closed and cannot change.');
+      if (!subId && method === 'POST') {
+        const count = body?.count ?? 1;
+        if (!['open', 'single_use'].includes(body?.kind) || !['web', 'qr'].includes(body?.channel) || !body?.label?.trim() ||
+            !Number.isSafeInteger(count) || count < 1 || count > 500 || (body.kind === 'open' && count !== 1)) {
+          return fail(400, 'invalid_request', 'Give kind "open" or "single_use", channel "web" or "qr" and a label. Only single-use links take a count, up to 500.');
+        }
+        const made = Array.from({ length: count }, () => {
+          const token = crypto.randomUUID().replace(/-/g, '');
+          const link = { id: crypto.randomUUID(), surveyId: survey.id, token, kind: body.kind, channel: body.channel, label: body.label.trim(),
+            active: true, responses: 0, createdAt: new Date().toISOString() };
+          links.push(link);
+          return { id: link.id, token, url: linkBase + token };
+        });
+        return json(201, made);
+      }
+      const link = links.find(l => l.id === subId && l.surveyId === survey.id);
+      if (subId && method === 'PATCH') {
+        if (!link) return fail(404, 'not_found', 'This was not found.');
+        if (typeof body?.active !== 'boolean') return fail(400, 'invalid_request', 'Send active: true or false.');
+        link.active = body.active;
+        return json(200, linkOut(link));
+      }
+      return fail(404, 'not_found', 'This was not found.');
     }
     if (!writer) return fail(403, 'forbidden', 'Your role cannot do this.');
     if (sub === 'waves' && method === 'POST') {
