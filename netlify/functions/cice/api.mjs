@@ -1,14 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { SCHEMA, validate } from '../../../src/cice/logic.mjs';
+import { BadRequest, bodyOf as readBody, fail, json } from './http.mjs';
+import { handleField, handleProgress } from './field.mjs';
 
 // Routes under /api/cice for signed-in CICE members (contract "API shape" draft 3 on GRE-7883, section 6).
 // Row-level security in schema cice is the boundary; the role checks here give the screens clear answers.
 
-export const json = (body, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
-});
-export const fail = (status, code, error, extra = {}) => json({ error, code, ...extra }, status);
+export { fail, json };
 
 const ROLES = ['admin', 'researcher', 'supervisor', 'interviewer', 'client_viewer'];
 const BUILD = ['admin', 'researcher'];
@@ -25,16 +23,7 @@ const invalid = (error = 'This request is not valid.') => fail(400, 'invalid_req
 const stale = () => fail(409, 'stale', 'Someone saved this survey since you opened it. Reload to see their changes.');
 const closed = () => fail(409, 'survey_closed', 'This survey is closed and cannot change.');
 
-class BadRequest extends Error {}
-
-async function bodyOf(request, limit = BODY_LIMIT) {
-  const text = await request.text();
-  if (text.length > limit) throw Object.assign(new BadRequest('too large'), { tooLarge: true });
-  let body;
-  try { body = JSON.parse(text); } catch { throw new BadRequest('bad json'); }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequest('not an object');
-  return body;
-}
+const bodyOf = (request, limit = BODY_LIMIT) => readBody(request, limit);
 
 const text = (value, max) => typeof value === 'string' && value.trim().length >= 1 && value.length <= max;
 const optionalTarget = value => value === undefined || value === null || (Number.isSafeInteger(value) && value >= 1 && value <= 1_000_000);
@@ -61,11 +50,12 @@ export const definitionHash = def => createHash('sha256').update(canonical(def))
 const SURVEY_COLUMNS = `s.id, s.client_id, s.name, s.service, s.wave, s.status, s.closes::text AS closes, s.target,
   s.previous_survey_id, s.row_version, s.created_at, s.updated_at,
   (SELECT max(v.number) FROM cice.versions v WHERE v.survey_id = s.id) AS current_version,
+  (SELECT count(*)::int FROM cice.responses r WHERE r.survey_id = s.id AND r.status = 'complete') AS achieved,
   (SELECT m.name FROM cice.members m WHERE m.id = s.created_by) AS owner`;
 
 const surveyOut = row => ({
   id: row.id, clientId: row.client_id, name: row.name, service: row.service, wave: row.wave, status: row.status,
-  closes: row.closes, target: row.target, achieved: 0, previousSurveyId: row.previous_survey_id,
+  closes: row.closes, target: row.target, achieved: row.achieved ?? 0, previousSurveyId: row.previous_survey_id,
   currentVersion: row.current_version ?? null, rowVersion: row.row_version, owner: row.owner ?? null,
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
@@ -156,8 +146,7 @@ async function handleSurveys(request, client, member, parts, url) {
       ...surveyOut(survey.rows[0]),
       draft: { definition: survey.rows[0].draft },
       versions: versions.rows.map(v => ({ number: v.number, hash: v.hash, lockedAt: v.locked_at, lockedBy: v.locked_by })),
-      // Counted from responses once field sync lands (server PR 4).
-      quotaCounts: {},
+      quotaCounts: (await client.query('SELECT cice.quota_counts($1) AS counts', [id])).rows[0].counts,
     });
   }
 
@@ -170,6 +159,8 @@ async function handleSurveys(request, client, member, parts, url) {
     const v = rows[0];
     return json({ number: v.number, hash: v.hash, lockedAt: v.locked_at, lockedBy: v.locked_by, definition: v.definition });
   }
+
+  if (sub === 'progress' && parts.length === 3 && request.method === 'GET') return handleProgress(client, id);
 
   if (sub === 'changes' && parts.length === 3 && request.method === 'GET') {
     if (!BUILD.includes(role)) return forbidden();
@@ -442,6 +433,7 @@ export async function handleCice(request, client, member, route, deps = {}) {
     if (parts[0] === 'clients') return await handleClients(request, client, member, parts);
     if (parts[0] === 'members') return await handleMembers(request, client, member, parts, deps);
     if (parts[0] === 'surveys') return await handleSurveys(request, client, member, parts, url);
+    if (parts[0] === 'field') return await handleField(request, client, member, parts);
     return notFound();
   } catch (error) {
     if (error instanceof BadRequest) {
