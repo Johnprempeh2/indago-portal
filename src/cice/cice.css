@@ -356,3 +356,9 @@ body:has(.cice) { margin: 0; background: #F7F6FC; }
   .cice-web__brand { padding: 12px 16px; }
   .cice-web__main { padding: 20px 12px 32px; }
 }
+
+/* Exports */
+.cice-exports { align-items: start; }
+.cice-option__hint { display: block; font-weight: 500; font-size: .85rem; color: var(--text-muted); }
+.cice-export__state { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+.cice-exports .cice-form__row { grid-template-columns: 1fr; }

@@ -130,6 +130,28 @@ export function fixtureMe(role = 'researcher') {
   };
 }
 
+// Exports in the server's shapes (netlify/functions/cice/exports.mjs, exportOut). The fixture file is a short
+// invented CSV; an SPSS request gets a note instead, because only the server writes .sav files.
+const exportOut = job => {
+  const out = { id: job.id, surveyId: job.surveyId, format: job.format, labels: job.labels, version: job.version, createdAt: job.createdAt };
+  if (job.status === 'ready') return { ...out, status: 'ready', rows: job.rows, downloadUrl: `/api/cice/exports/${job.id}/file` };
+  if (job.status === 'failed') return { ...out, status: 'failed', error: job.error || 'The export could not be built. Try again.' };
+  return { ...out, status: 'building' };
+};
+function exportFile(job, survey, own) {
+  const slug = `${survey.name} ${survey.wave}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const name = `${slug}-${job.version ? `v${job.version}` : 'all'}`;
+  const definition = (job.version ? own.versions.find(v => v.number === job.version) : own.versions.at(-1)).definition;
+  const columns = ['response_id', 'channel', 'status', 'version', ...definition.questions.map(q => q.id)];
+  const text = job.format === 'sav'
+    ? 'Preview only: invented data. On the portal the server builds the SPSS .sav file.\r\n'
+    : `${[columns.join(','), ...['DEMO-1', 'DEMO-2', 'DEMO-3'].map((id, i) => [id, job.labels === 'labels' ? 'Tablet' : 1,
+        job.labels === 'labels' ? 'Complete' : 1, job.version || own.versions.length, ...definition.questions.map(() => (i % 3) + 1)].join(','))].join('\r\n')}\r\n`;
+  const fileName = job.format === 'sav' ? `${name}-preview-note.txt` : `${name}.csv`;
+  return { ok: true, status: 200, headers: new Headers({ 'Content-Disposition': `attachment; filename="${fileName}"` }),
+    blob: async () => new Blob([text], { type: 'text/plain' }), json: async () => ({}) };
+}
+
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 const fail = (status, code, error) => json(status, { error, code });
 const emptyDraft = () => ({ schema: 1, questions: [], rules: [], quotas: [], loops: [], consent: { text: '', gps: false } });
@@ -143,7 +165,8 @@ const FINISHED = ['complete', 'screened_out', 'over_quota'];
 // options.concurrent makes someone else save each survey just before you do, to show the stale-save answer.
 // options.offline makes every call fail as a dropped connection does; it can be a function, read on each call.
 // options.linkBase is where link URLs point (the demo's own /demo/s/ page there).
-export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false, offline = false, linkBase = 'https://example.test/s/' } = {}) {
+// options.exportProblem makes every export build fail with that message.
+export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false, offline = false, linkBase = 'https://example.test/s/', exportProblem = null } = {}) {
   const me = fixtureMe(role);
   const surveys = SURVEYS.map(survey => ({ ...survey }));
   const stored = new Map(SURVEYS.map((survey, i) => [survey.id, {
@@ -163,6 +186,7 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
   const linkOut = ({ surveyId, ...link }) => ({ ...link, url: linkBase + link.token });
   // Respondents' responses by resume key: { linkId, status, version }.
   const respondents = new Map();
+  const exports = new Map();
   const staff = ['admin', 'researcher', 'supervisor'].includes(role);
   const writer = ['admin', 'researcher'].includes(role);
   return async (url, init = {}) => {
@@ -246,6 +270,20 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
       }
       return fail(404, 'not_found', 'This was not found.');
     }
+    const exportRoute = path.match(/^exports\/([^/]+)(\/file)?$/);
+    if (exportRoute) {
+      if (!staff) return fail(403, 'forbidden', 'Your role cannot do this.');
+      const job = exports.get(exportRoute[1]);
+      if (!job || method !== 'GET') return fail(404, 'not_found', 'This was not found.');
+      // Each status check moves the build on one step: building, then ready (or failed with exportProblem).
+      if (!exportRoute[2]) {
+        job.checks += 1;
+        if (job.checks > 1) Object.assign(job, exportProblem ? { status: 'failed', error: exportProblem } : { status: 'ready' });
+        return json(200, exportOut(job));
+      }
+      if (job.status !== 'ready') return fail(409, 'not_ready', 'This export is not ready yet.');
+      return exportFile(job, surveys.find(s => s.id === job.surveyId), stored.get(job.surveyId));
+    }
     if (path === 'surveys' && method === 'GET') {
       if (!staff) return fail(403, 'forbidden', 'Your role cannot open the survey list.');
       const status = searchParams.get('status');
@@ -267,7 +305,7 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
       stored.set(survey.id, { draft: emptyDraft(), versions: [] });
       return json(201, survey);
     }
-    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions|links)(?:\/([^/]+))?)?$/);
+    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions|links|exports)(?:\/([^/]+))?)?$/);
     if (!one) return fail(404, 'not_found', 'That route is not in this preview yet.');
     if (!staff) return fail(403, 'forbidden', 'Your role cannot open surveys.');
     const survey = surveys.find(s => s.id === one[1]);
@@ -307,6 +345,21 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
         return json(200, linkOut(link));
       }
       return fail(404, 'not_found', 'This was not found.');
+    }
+    if (sub === 'exports' && !subId && method === 'POST') {
+      const keys = Object.keys(body || {});
+      const version = body?.version ?? null;
+      if (keys.some(key => !['format', 'labels', 'version'].includes(key)) || !['csv', 'sav'].includes(body?.format) ||
+          !['codes', 'labels'].includes(body.labels ?? 'codes') || (version !== null && !(Number.isSafeInteger(version) && version >= 1))) {
+        return fail(400, 'invalid_request', 'Send format "csv" or "sav", labels "codes" or "labels", and a version number if you want one version.');
+      }
+      if (!own.versions.some(v => version === null || v.number === version)) {
+        return fail(400, 'invalid_request', version === null ? 'Launch this survey before you export it.' : `Version ${version} is not a locked version of this survey.`);
+      }
+      const id = crypto.randomUUID();
+      exports.set(id, { id, surveyId: survey.id, format: body.format, labels: body.labels ?? 'codes', version, status: 'building', checks: 0,
+        rows: version === null ? survey.achieved : Math.round(survey.achieved / 2), createdAt: new Date().toISOString() });
+      return json(202, { exportId: id });
     }
     if (!writer) return fail(403, 'forbidden', 'Your role cannot do this.');
     if (sub === 'waves' && method === 'POST') {

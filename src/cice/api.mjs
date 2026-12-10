@@ -63,6 +63,22 @@ export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
       kind, channel, label: label.trim(), ...(kind === 'single_use' ? { count: Number(count) } : {}),
     }),
     setLinkActive: (id, linkId, active) => call('PATCH', `surveys/${encodeURIComponent(id)}/links/${encodeURIComponent(linkId)}`, { active }),
+    // Exports (admins, researchers and the survey's supervisors). The server builds the file in the background.
+    startExport: (id, body) => call('POST', `surveys/${encodeURIComponent(id)}/exports`, body),
+    exportStatus: exportId => call('GET', `exports/${encodeURIComponent(exportId)}`),
+    exportFile: async exportId => {
+      let response;
+      try {
+        response = await fetcher(`/api/cice/exports/${encodeURIComponent(exportId)}/file`, { method: 'GET', credentials: 'same-origin' });
+      } catch {
+        throw new CiceError('The survey service could not be reached. Check your connection and try again.', 0, 'offline');
+      }
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new CiceError(result.error || 'The file could not be downloaded.', response.status, result.code || 'unknown');
+      }
+      return { blob: await response.blob(), disposition: response.headers.get('Content-Disposition') };
+    },
     // Field tablet (interviewers only).
     assignments: () => call('GET', 'field/assignments'),
     sync: ({ deviceId, pendingCount, interviews }) => call('POST', 'field/sync', { deviceId, pendingCount, interviews }),

@@ -7,6 +7,7 @@ import NewSurvey from './screens/NewSurvey.jsx';
 import SurveyDetail from './screens/SurveyDetail.jsx';
 import Builder from './screens/Builder.jsx';
 import Tablet from './screens/Tablet.jsx';
+import Exports from './screens/Exports.jsx';
 import { forgetMe, rememberMe, rememberedMe } from './tablet.mjs';
 import { offerTabletApp } from './pwa.mjs';
 import { Notice, messageFor } from './screens/parts.jsx';
@@ -14,7 +15,6 @@ import './cice.css';
 
 const COMING = {
   fieldwork: 'Supervisors will follow interviews, quotas and devices here. This screen arrives in a later update.',
-  exports: 'CSV and SPSS exports will be built and downloaded here. This screen arrives in a later update.',
   members: 'Admins will invite people and set their roles here. This screen arrives in a later update.',
   clients: 'Admins will add clients and their brand here. This screen arrives in a later update.',
   dashboard: 'Your dashboard and signed reports arrive in Release 2.',
@@ -124,6 +124,7 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
       {route.screen === 'new' && <NewSurvey api={api} go={go} base={base} />}
       {route.screen === 'survey' && <SurveyDetail api={api} me={me} id={route.id} go={go} base={base} />}
       {route.screen === 'build' && <Builder api={api} me={me} id={route.id} go={go} base={base} />}
+      {route.screen === 'exports' && current && <Exports api={api} />}
       {route.screen === 'tablet' && current && (storage
         ? <Tablet api={api} me={me} storage={storage} />
         : <Notice title="Field tablet">This browser cannot keep interviews on the device. Use Chrome, Edge or Safari with private browsing off.</Notice>)}
