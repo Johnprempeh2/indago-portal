@@ -5,6 +5,7 @@ import { BASE, ROLE_LABELS, can, navFor, rolesOf, routeOf } from './nav.mjs';
 import SurveyList from './screens/SurveyList.jsx';
 import NewSurvey from './screens/NewSurvey.jsx';
 import SurveyDetail from './screens/SurveyDetail.jsx';
+import Builder from './screens/Builder.jsx';
 import { Notice, messageFor } from './screens/parts.jsx';
 import './cice.css';
 
@@ -65,9 +66,9 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
   }
   let route = routeOf(path, base);
   // A member who cannot read the survey list lands on their own first screen instead.
-  if (['surveys', 'new', 'survey'].includes(route.screen) && !can(me, 'readSurveys')) route = { screen: nav[0].id };
+  if (['surveys', 'new', 'survey', 'build'].includes(route.screen) && !can(me, 'readSurveys')) route = { screen: nav[0].id };
   if (route.screen === 'new' && !can(me, 'createSurvey')) route = { screen: 'surveys' };
-  const current = nav.find(item => item.id === route.screen) || (['new', 'survey'].includes(route.screen) ? nav.find(item => item.id === 'surveys') : null);
+  const current = nav.find(item => item.id === route.screen) || (['new', 'survey', 'build'].includes(route.screen) ? nav.find(item => item.id === 'surveys') : null);
   const roles = rolesOf(me);
 
   return <div className="cice cice-shell" data-menu={menuOpen ? 'open' : 'closed'}>
@@ -102,7 +103,8 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
       {preview && <p className="cice-preview-note">Preview on invented data. No survey, client or answer here is real.</p>}
       {route.screen === 'surveys' && <SurveyList api={api} me={me} go={go} base={base} />}
       {route.screen === 'new' && <NewSurvey api={api} go={go} base={base} />}
-      {route.screen === 'survey' && <SurveyDetail api={api} id={route.id} go={go} base={base} />}
+      {route.screen === 'survey' && <SurveyDetail api={api} me={me} id={route.id} go={go} base={base} />}
+      {route.screen === 'build' && <Builder api={api} me={me} id={route.id} go={go} base={base} />}
       {current && !current.ready && <Notice title={current.label}>{COMING[current.id]}</Notice>}
     </main>
   </div>;

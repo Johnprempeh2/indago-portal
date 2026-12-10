@@ -1,6 +1,7 @@
 // Invented fixtures in the shapes of "API shape draft 3" (GRE-7883), and a fake fetch that answers
 // /api/cice/* from them. Used by the tests and by /demo/surveys until each server route lands.
 // Every client, person and number here is made up.
+import { validate } from './logic.mjs';
 
 const CLIENTS = [
   { id: '0b6f2d1e-1c3a-4e1f-9a71-6d2a0c1e7a01', name: 'Harbour Bank (invented)', brand: { logoUrl: null, accent: '#0F5C8C' } },
@@ -30,6 +31,69 @@ const SURVEYS = [
   },
 ];
 
+// Invented questionnaires. Wave 3 v1 is wave 2's; v2 adds q7, which carries forward q2's answers.
+const BRANCH_V1 = {
+  schema: 1,
+  consent: { text: 'We are asking about your visit to the branch today. Your answers are confidential and you can stop at any time. Do you agree to take part?', gps: false },
+  questions: [
+    { id: 'q1', type: 'single', text: 'Which branch did you visit today?', required: true,
+      choices: [{ code: 1, label: 'Harbour Road' }, { code: 2, label: 'Market Square' }, { code: 3, label: 'Airport City' }] },
+    { id: 'q2', type: 'multi', text: 'What did you come in for?', required: true,
+      choices: [{ code: 1, label: 'Cash or deposit' }, { code: 2, label: 'Account opening' }, { code: 3, label: 'Loan enquiry' }, { code: 4, label: 'Card issue' }] },
+    { id: 'q3', type: 'csat', text: 'How satisfied are you with your visit today?', required: true },
+    { id: 'q4', type: 'grid', text: 'How would you rate the branch on each of these?', required: true,
+      rows: [{ id: 'wait', label: 'Waiting time' }, { id: 'staff', label: 'Staff courtesy' }, { id: 'clean', label: 'Cleanliness' }] },
+    { id: 'q5', type: 'nps', text: 'How likely are you to recommend Harbour Bank to a friend?', required: true },
+    { id: 'q6', type: 'comment', text: 'What is the main reason for your score of {{q5}}?', required: false },
+  ],
+  rules: [{ id: 'R1', kind: 'display', target: 'q6', when: { question: 'q5', op: 'lte', value: 6 } }],
+  quotas: [{ id: 'Q1', label: 'Harbour Road', target: 200, onFull: 'end', when: { question: 'q1', op: 'is', value: 1 } }],
+  loops: [],
+};
+const BRANCH_V2 = {
+  ...BRANCH_V1,
+  questions: [
+    ...BRANCH_V1.questions.slice(0, 2),
+    { id: 'q7', type: 'multi', text: 'Which of these were you able to finish today?', required: true, carryForward: { from: 'q2', keep: 'selected' } },
+    ...BRANCH_V1.questions.slice(2),
+  ],
+};
+const CLAIMS_V1 = {
+  schema: 1,
+  consent: { text: 'We are asking about your recent claim. Your answers are confidential. Do you agree to take part?', gps: false },
+  questions: [
+    { id: 'q1', type: 'dropdown', text: 'What kind of claim did you make?', required: true,
+      choices: [{ code: 1, label: 'Motor' }, { code: 2, label: 'Home' }, { code: 3, label: 'Travel' }] },
+    { id: 'q2', type: 'ces', text: 'How easy was it to make your claim?', required: true },
+    { id: 'q3', type: 'loyalty', text: 'How likely are you to renew with us?', required: true },
+  ],
+  rules: [], quotas: [], loops: [],
+};
+// A draft still being written: it has problems to fix before launch.
+const ONBOARDING_DRAFT = {
+  schema: 1,
+  consent: { text: '', gps: false },
+  questions: [
+    { id: 'q1', type: 'single', text: 'How did you first hear about the app?', required: true,
+      choices: [{ code: 1, label: 'A friend' }, { code: 2, label: '' }] },
+    { id: 'q2', type: 'scale', text: 'How easy was it to open an account in the app?', required: true, scale: { min: 1, max: 7, labels: ['Very hard', 'Very easy'] } },
+    { id: 'q3', type: 'text', text: '', required: false },
+  ],
+  rules: [], quotas: [], loops: [],
+};
+
+const copy = value => JSON.parse(JSON.stringify(value));
+const lockedOn = (number, owner, definition) => ({
+  number, hash: `demo${number}`.padEnd(12, '0'), lockedAt: `2026-11-${String(3 + number * 7).padStart(2, '0')}T09:00:00Z`, lockedBy: owner, definition,
+});
+// Draft and locked versions per survey id, in the order SURVEYS lists them.
+const DEFINITIONS = [
+  { draft: BRANCH_V2, versions: [BRANCH_V1, BRANCH_V2] },
+  { draft: BRANCH_V1, versions: [BRANCH_V1] },
+  { draft: ONBOARDING_DRAFT, versions: [] },
+  { draft: CLAIMS_V1, versions: [CLAIMS_V1] },
+];
+
 export const FIXTURE_ROLES = ['admin', 'researcher', 'supervisor', 'interviewer', 'client_viewer'];
 
 export function fixtureMe(role = 'researcher') {
@@ -44,11 +108,20 @@ const json = (status, body) => ({ ok: status >= 200 && status < 300, status, jso
 const fail = (status, code, error) => json(status, { error, code });
 const emptyDraft = () => ({ schema: 1, questions: [], rules: [], quotas: [], loops: [], consent: { text: '', gps: false } });
 
-// options.role picks the signed-in member; options.status forces every call to fail with that
+// options.role picks the signed-in member; options.fail forces every call to fail with that
 // status (401 sign_in, 403 open_access) so the tests can check the screens' error states.
-export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [] } = {}) {
+// options.concurrent makes someone else save each survey just before you do, to show the stale-save answer.
+export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false } = {}) {
   const me = fixtureMe(role);
   const surveys = SURVEYS.map(survey => ({ ...survey }));
+  const stored = new Map(SURVEYS.map((survey, i) => [survey.id, {
+    draft: copy(DEFINITIONS[i].draft),
+    versions: DEFINITIONS[i].versions.map((definition, n) => lockedOn(n + 1, survey.owner, copy(definition))),
+  }]));
+  const detail = survey => {
+    const { draft, versions } = stored.get(survey.id);
+    return { ...survey, draft: { definition: copy(draft) }, versions: versions.map(({ definition, ...meta }) => meta), quotaCounts: {} };
+  };
   const staff = ['admin', 'researcher', 'supervisor'].includes(role);
   const writer = ['admin', 'researcher'].includes(role);
   return async (url, init = {}) => {
@@ -82,17 +155,53 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
         previousSurveyId: null, currentVersion: null, rowVersion: 1, owner: me.name,
       };
       surveys.unshift(survey);
-      return json(201, { ...survey, draft: { definition: emptyDraft() }, versions: [], quotaCounts: {} });
+      stored.set(survey.id, { draft: emptyDraft(), versions: [] });
+      return json(201, survey);
     }
-    const one = path.match(/^surveys\/([^/]+)$/);
-    if (one && method === 'GET') {
-      if (!staff) return fail(403, 'forbidden', 'Your role cannot open surveys.');
-      const survey = surveys.find(s => s.id === one[1]);
-      if (!survey) return fail(404, 'not_found', 'That survey was not found.');
-      const versions = Array.from({ length: survey.currentVersion || 0 }, (_, i) => ({
-        number: i + 1, hash: `demo${i + 1}`.padEnd(12, '0'), lockedAt: `2026-11-${String(10 + i * 7).padStart(2, '0')}T09:00:00Z`, lockedBy: survey.owner,
-      }));
-      return json(200, { ...survey, draft: { definition: emptyDraft() }, versions, quotaCounts: {} });
+    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions)(?:\/([^/]+))?)?$/);
+    if (!one) return fail(404, 'not_found', 'That route is not in this preview yet.');
+    if (!staff) return fail(403, 'forbidden', 'Your role cannot open surveys.');
+    const survey = surveys.find(s => s.id === one[1]);
+    if (!survey) return fail(404, 'not_found', 'That survey was not found.');
+    const own = stored.get(survey.id);
+    const [, , sub, subId] = one;
+    if (!sub && method === 'GET') return json(200, detail(survey));
+    if (sub === 'versions' && subId && method === 'GET') {
+      const version = own.versions.find(v => String(v.number) === subId);
+      return version ? json(200, copy(version)) : fail(404, 'not_found', 'This was not found.');
+    }
+    if (!writer) return fail(403, 'forbidden', 'Your role cannot do this.');
+    if (sub === 'waves' && method === 'POST') {
+      const from = body?.fromVersion ? own.versions.find(v => v.number === body.fromVersion) : own.versions.at(-1);
+      if (!body?.name?.trim() || !body?.wave?.trim()) return fail(400, 'invalid_request', 'Give a name and a wave.');
+      if (!from) return fail(400, 'invalid_request', 'Launch this survey before you start a new wave from it.');
+      const next = {
+        id: crypto.randomUUID(), clientId: survey.clientId, name: body.name.trim(), service: survey.service, wave: body.wave.trim(),
+        status: 'draft', closes: body.closes || null, target: body.target ?? null, achieved: 0,
+        previousSurveyId: survey.id, currentVersion: null, rowVersion: 1, owner: me.name,
+      };
+      surveys.unshift(next);
+      stored.set(next.id, { draft: copy(from.definition), versions: [] });
+      return json(201, next);
+    }
+    if (survey.status === 'closed') return fail(409, 'survey_closed', 'This survey is closed and cannot change.');
+    if (concurrent && sub === 'draft') survey.rowVersion += 1;
+    if (body?.rowVersion !== survey.rowVersion) return fail(409, 'stale', 'Someone saved this survey since you opened it. Reload to see their changes.');
+    if (sub === 'draft' && method === 'PUT') {
+      own.draft = copy(body.definition);
+      survey.rowVersion += 1;
+      return json(200, { rowVersion: survey.rowVersion });
+    }
+    if (sub === 'launch' && method === 'POST') {
+      const problems = validate(own.draft, { locked: own.versions.at(-1)?.definition });
+      if (problems.some(p => p.severity === 'error')) {
+        return json(422, { error: 'Fix the problems in the survey before launch.', code: 'invalid_definition', problems });
+      }
+      const version = lockedOn(own.versions.length + 1, me.name, copy(own.draft));
+      version.lockedAt = new Date().toISOString();
+      own.versions.push(version);
+      Object.assign(survey, { status: 'live', currentVersion: version.number, rowVersion: survey.rowVersion + 1 });
+      return json(200, { version: version.number, hash: version.hash, rowVersion: survey.rowVersion });
     }
     return fail(404, 'not_found', 'That route is not in this preview yet.');
   };
