@@ -267,6 +267,25 @@ body:has(.cice) { margin: 0; background: #F7F6FC; }
 .cice-why__item--hidden .cice-why__id { color: var(--text-faint); text-decoration: line-through; }
 .cice-why__item--later { opacity: .6; }
 
+/* Field tablet */
+.cice-sync { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.cice-sync__state { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; font-weight: 700; }
+.cice-sync__meta { margin: 0 0 4px; font-size: .85rem; }
+.cice-tablet-list { list-style: none; margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.cice-tablet-card { margin: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.cice-tablet-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%; }
+.cice-tablet-card .cice-panel__title { margin: 0; }
+.cice-tablet-card p { margin: 0; }
+.cice-tablet-card .cice-btn { margin-top: auto; min-height: 48px; padding: 0 24px; }
+.cice-tablet-card__quota { font-size: .85rem; color: var(--hold); background: var(--hold-ground); padding: 6px 12px; border-radius: 12px; }
+.cice-tablet-interview { max-width: 760px; margin: 0 auto; }
+.cice-tablet-interview .cice-btn { min-height: 48px; }
+.cice-tablet-end { max-width: 760px; margin: 0 auto; text-align: left; }
+.cice-tablet-end .cice-btn { min-height: 48px; }
+.cice-rejected { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.cice-rejected__item { display: flex; flex-direction: column; gap: 4px; padding: 12px 16px; border: 1px solid var(--line-strong); border-radius: 14px; }
+.cice-rejected__item ul { margin: 0; padding-left: 18px; font-size: .85rem; }
+
 /* Phone */
 @media (max-width: 860px) {
   .cice-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }

@@ -17,7 +17,7 @@ const ITEMS = {
   surveys: { id: 'surveys', label: 'Surveys', path: '', ready: true },
   fieldwork: { id: 'fieldwork', label: 'Fieldwork', path: '/fieldwork', ready: false },
   exports: { id: 'exports', label: 'Exports', path: '/exports', ready: false },
-  tablet: { id: 'tablet', label: 'Field tablet', path: '/tablet', ready: false },
+  tablet: { id: 'tablet', label: 'Field tablet', path: '/tablet', ready: true },
   members: { id: 'members', label: 'Members', path: '/members', ready: false },
   clients: { id: 'clients', label: 'Clients', path: '/clients', ready: false },
   dashboard: { id: 'dashboard', label: 'Dashboard', path: '/dashboard', ready: false },

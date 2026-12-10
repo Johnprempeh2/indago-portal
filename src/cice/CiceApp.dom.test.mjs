@@ -69,6 +69,11 @@ function start(path, options, props) {
   return { el, warnings: () => errors.slice(before), unmount: () => { root.unmount(); el.remove(); } };
 }
 
+function memory() {
+  const map = new Map();
+  return { getItem: key => (map.has(key) ? map.get(key) : null), setItem: (key, value) => map.set(key, String(value)), removeItem: key => map.delete(key) };
+}
+
 const navLabels = el => [...el.querySelectorAll('.cice-sidebar__item')].map(a => a.firstChild.textContent);
 const click = node => node.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
 function setValue(node, value) {
@@ -116,15 +121,21 @@ test('a supervisor reads the list but cannot create', async () => {
 });
 
 test('an interviewer and a client viewer land on their own screens, never the survey list', async () => {
-  for (const [role, label] of [['interviewer', 'Field tablet'], ['client_viewer', 'Dashboard']]) {
-    const { el, warnings, unmount } = start('/portal/indago/surveys', { role });
-    await until(() => el.querySelector('.cice-notice'), `${role} landing`);
-    assert.deepEqual(navLabels(el), [label]);
-    assert.equal(el.querySelector('.cice-notice h1').textContent, label);
-    assert.equal(el.querySelector('.cice-wave'), null);
-    assert.deepEqual(warnings(), []);
-    unmount();
-  }
+  const interviewer = start('/portal/indago/surveys', { role: 'interviewer' }, { storage: memory() });
+  await until(() => interviewer.el.querySelector('.cice-tablet-card'), 'interviewer landing on the tablet');
+  assert.deepEqual(navLabels(interviewer.el), ['Field tablet']);
+  assert.equal(interviewer.el.querySelector('.cice-title').textContent, 'My surveys');
+  assert.equal(interviewer.el.querySelector('.cice-wave'), null);
+  assert.deepEqual(interviewer.warnings(), []);
+  interviewer.unmount();
+
+  const { el, warnings, unmount } = start('/portal/indago/surveys', { role: 'client_viewer' });
+  await until(() => el.querySelector('.cice-notice'), 'client viewer landing');
+  assert.deepEqual(navLabels(el), ['Dashboard']);
+  assert.equal(el.querySelector('.cice-notice h1').textContent, 'Dashboard');
+  assert.equal(el.querySelector('.cice-wave'), null);
+  assert.deepEqual(warnings(), []);
+  unmount();
 });
 
 test('an admin sees member and client links marked as coming next', async () => {
@@ -455,4 +466,118 @@ test('test mode runs the draft through its loop, explains the path and checks th
   assert.equal(el.querySelector('.cice-quota .cice-chip').textContent, 'Open');
   assert.deepEqual(warnings(), []);
   unmount();
+});
+
+// Field tablet (screens PR 4). The fixture server assigns wave 3 (v2) and the claims survey to the interviewer.
+const TABLET = '/portal/indago/surveys/tablet';
+const setOnline = value => {
+  Object.defineProperty(win.navigator, 'onLine', { value, configurable: true });
+  win.dispatchEvent(new win.Event(value ? 'online' : 'offline'));
+};
+const syncText = el => el.querySelector('.cice-sync__state')?.textContent ?? '';
+const shownQuestion = el => el.querySelector('.cice-respondent__question')?.textContent;
+const card = (el, name) => [...el.querySelectorAll('.cice-tablet-card')].find(c => c.textContent.includes(name));
+
+// Answers the invented claims survey: dropdown, then two scales.
+async function claimsInterview(el) {
+  click(button(card(el, 'Claims journey'), 'Start interview'));
+  await until(() => button(el, 'The respondent agrees: start'), 'the consent screen');
+  assert.match(el.querySelector('.cice-respondent__consent').textContent, /recent claim/);
+  click(button(el, 'The respondent agrees: start'));
+  await until(() => shownQuestion(el) === 'What kind of claim did you make?', 'q1');
+  click(button(el, 'Next'));
+  await until(() => el.querySelector('.cice-respondent__issue'), 'the required answer message');
+  setValue(el.querySelector('select.cice-respondent__input'), '2');
+  click(button(el, 'Next'));
+  await until(() => shownQuestion(el) === 'How easy was it to make your claim?', 'q2');
+  const point = text => tick([...el.querySelectorAll('.cice-point')].find(o => o.textContent === text).querySelector('input'));
+  point('5');
+  click(button(el, 'Next'));
+  await until(() => shownQuestion(el) === 'How likely are you to renew with us?', 'q3');
+  point('4');
+  click(button(el, 'Next'));
+  await until(() => /Interview saved on this tablet/.test(el.textContent), 'the end screen');
+}
+
+test('an interviewer downloads their surveys, interviews, and the interview is sent', async () => {
+  setOnline(true);
+  const calls = [];
+  const storage = memory();
+  const { el, warnings, unmount } = start(TABLET, { role: 'interviewer', calls }, { storage });
+  await until(() => el.querySelectorAll('.cice-tablet-card').length === 2, 'the two assigned surveys');
+  await until(() => /Everything is sent/.test(syncText(el)), 'the first check-in');
+  assert.match(card(el, 'Branch experience, wave 3').textContent, /Version 2/);
+  assert.match(card(el, 'Branch experience, wave 3').textContent, /Full: Harbour Road/);
+
+  await claimsInterview(el);
+  assert.match(el.querySelector('.cice-tablet-end').textContent, /Complete/);
+  await until(() => calls.some(c => c.path === 'field/sync' && c.body.interviews.length === 1), 'the sync after the interview');
+  const sent = calls.find(c => c.path === 'field/sync' && c.body.interviews.length === 1).body;
+  assert.match(sent.deviceId, /^tab-/);
+  assert.deepEqual(sent.interviews[0].answers, { q1: 2, q2: 5, q3: 4 });
+  assert.equal(sent.interviews[0].consent.given, true);
+  assert.equal(sent.interviews[0].state, undefined, 'only contract fields go to the server');
+
+  click(button(el, 'Back to my surveys'));
+  await until(() => /Everything is sent/.test(syncText(el)), 'the sync state');
+  assert.match(el.querySelector('.cice-sync__meta').textContent, /1 interview sent from this tablet/);
+  assert.deepEqual(warnings(), []);
+  unmount();
+});
+
+test('with no connection the tablet opens from what it kept, keeps interviews and sends them when back online', async () => {
+  setOnline(true);
+  const storage = memory();
+  let offline = false;
+  const calls = [];
+  const options = { role: 'interviewer', calls, offline: () => offline };
+  // Once online, to sign in and download the surveys.
+  let view = start(TABLET, options, { storage });
+  await until(() => view.el.querySelectorAll('.cice-tablet-card').length === 2, 'the download');
+  await until(() => /Everything is sent/.test(syncText(view.el)), 'the first check-in');
+  view.unmount();
+
+  offline = true;
+  setOnline(false);
+  view = start(TABLET, options, { storage, onSignOut: () => {} });
+  const { el } = view;
+  await until(() => el.querySelector('.cice-tablet-card'), 'the kept surveys');
+  assert.equal(el.querySelector('.cice-topbar .cice-chip').textContent, 'Offline');
+  assert.equal(button(el, 'Sign out'), undefined, 'no sign-out while offline: it would strand the interviews');
+  assert.match(syncText(el), /Offline\. You can still interview\./);
+  await claimsInterview(el);
+  assert.match(el.textContent, /sent the next time the tablet is online/);
+  click(button(el, 'Back to my surveys'));
+  await until(() => /Offline\. 1 waiting to send\./.test(syncText(el)), 'one waiting');
+
+  // A reload in the middle of an interview resumes it where it was.
+  click(button(card(el, 'Claims journey'), 'Start interview'));
+  await until(() => button(el, 'The respondent agrees: start'), 'consent');
+  click(button(el, 'The respondent agrees: start'));
+  await until(() => el.querySelector('select.cice-respondent__input'), 'q1');
+  setValue(el.querySelector('select.cice-respondent__input'), '1');
+  click(button(el, 'Next'));
+  await until(() => shownQuestion(el) === 'How easy was it to make your claim?', 'q2');
+  view.unmount();
+  view = start(TABLET, options, { storage });
+  await until(() => shownQuestion(view.el) === 'How easy was it to make your claim?', 'the interview resumed at q2');
+  assert.match(view.el.querySelector('.cice-respondent__meta').textContent, /Question 2/);
+  click(button(view.el, 'Back'));
+  await until(() => view.el.querySelector('select.cice-respondent__input')?.value === '1', 'q1 with its kept answer');
+
+  const before = calls.length;
+  offline = false;
+  setOnline(true);
+  await until(() => calls.slice(before).some(c => c.path === 'field/sync' && c.body.interviews.length === 1), 'the sync when back online');
+  assert.equal(calls.slice(before).find(c => c.path === 'field/sync').body.pendingCount, 1);
+  view.unmount();
+});
+
+test('a tablet with nothing kept says it needs a connection once', async () => {
+  setOnline(false);
+  const { el, unmount } = start(TABLET, { role: 'interviewer', offline: true }, { storage: memory() });
+  await until(() => el.querySelector('[role=alert]'), 'the offline message');
+  assert.match(el.textContent, /could not be reached/);
+  unmount();
+  setOnline(true);
 });

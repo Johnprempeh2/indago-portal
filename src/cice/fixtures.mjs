@@ -120,10 +120,15 @@ const json = (status, body) => ({ ok: status >= 200 && status < 300, status, jso
 const fail = (status, code, error) => json(status, { error, code });
 const emptyDraft = () => ({ schema: 1, questions: [], rules: [], quotas: [], loops: [], consent: { text: '', gps: false } });
 
+// The fixture server's field side: wave 3 (v2) and the claims survey are assigned to the interviewer.
+const ASSIGNED = [0, 3];
+const FINISHED = ['complete', 'screened_out', 'over_quota'];
+
 // options.role picks the signed-in member; options.fail forces every call to fail with that
 // status (401 sign_in, 403 open_access) so the tests can check the screens' error states.
 // options.concurrent makes someone else save each survey just before you do, to show the stale-save answer.
-export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false } = {}) {
+// options.offline makes every call fail as a dropped connection does; it can be a function, read on each call.
+export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false, offline = false } = {}) {
   const me = fixtureMe(role);
   const surveys = SURVEYS.map(survey => ({ ...survey }));
   const stored = new Map(SURVEYS.map((survey, i) => [survey.id, {
@@ -134,6 +139,7 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
     const { draft, versions } = stored.get(survey.id);
     return { ...survey, draft: { definition: copy(draft) }, versions: versions.map(({ definition, ...meta }) => meta), quotaCounts: { ...QUOTA_COUNTS[survey.id] } };
   };
+  const received = new Set();
   const staff = ['admin', 'researcher', 'supervisor'].includes(role);
   const writer = ['admin', 'researcher'].includes(role);
   return async (url, init = {}) => {
@@ -142,12 +148,38 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
     const { pathname, searchParams } = new URL(url, 'https://example.test');
     const path = pathname.replace(/^\/api\/cice\//, '');
     calls.push({ method, path, body });
+    if (typeof offline === 'function' ? offline() : offline) throw new TypeError('Failed to fetch');
     if (forced === 401) return fail(401, 'sign_in', 'Sign in to continue.');
     if (forced === 403) return fail(403, 'open_access', 'Surveys need invited sign-in while open access is on.');
     if (forced === 500) return fail(500, 'server', 'Something went wrong on the server. Try again.');
     if (method === 'GET' && path === 'me') return json(200, me);
     if (method === 'GET' && path === 'clients') {
       return json(200, role === 'client_viewer' ? CLIENTS.filter(c => c.id === me.memberships[0].clientId) : CLIENTS);
+    }
+    if (path.startsWith('field/')) {
+      if (role !== 'interviewer') return fail(403, 'forbidden', 'Your role cannot do this.');
+      const mine = ASSIGNED.map(i => surveys[i]).filter(s => s.status === 'live');
+      if (method === 'GET' && path === 'field/assignments') {
+        return json(200, mine.map(s => {
+          const version = stored.get(s.id).versions.at(-1);
+          return { surveyId: s.id, name: s.name, closes: s.closes, target: s.target, version: version.number, hash: version.hash,
+            definition: copy(version.definition), quotaCounts: { ...QUOTA_COUNTS[s.id] } };
+        }));
+      }
+      if (method === 'POST' && path === 'field/sync') {
+        if (!Array.isArray(body?.interviews) || typeof body.deviceId !== 'string') return fail(400, 'invalid_request', 'Send deviceId, pendingCount and a list of interviews.');
+        if (body.interviews.length > 50) return fail(413, 'too_large', 'Send at most 50 interviews at a time.');
+        const results = body.interviews.map(item => {
+          if (received.has(item.uuid)) return { uuid: item.uuid, status: 'duplicate' };
+          if (!mine.some(s => s.id === item.surveyId)) return { uuid: item.uuid, status: 'rejected', reason: 'not_assigned', message: 'You are not an interviewer on this survey.' };
+          if (!FINISHED.includes(item.status) || item.consent?.given !== true) return { uuid: item.uuid, status: 'rejected', reason: 'invalid_interview', message: 'Only finished interviews can be synced.' };
+          received.add(item.uuid);
+          surveys.find(s => s.id === item.surveyId).achieved += item.status === 'complete' ? 1 : 0;
+          return { uuid: item.uuid, status: 'accepted', outcome: item.status };
+        });
+        return json(200, { results, quotaCounts: Object.fromEntries(mine.map(s => [s.id, { ...QUOTA_COUNTS[s.id] }])) });
+      }
+      return fail(404, 'not_found', 'This was not found.');
     }
     if (path === 'surveys' && method === 'GET') {
       if (!staff) return fail(403, 'forbidden', 'Your role cannot open the survey list.');

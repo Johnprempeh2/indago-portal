@@ -6,19 +6,23 @@ import SurveyList from './screens/SurveyList.jsx';
 import NewSurvey from './screens/NewSurvey.jsx';
 import SurveyDetail from './screens/SurveyDetail.jsx';
 import Builder from './screens/Builder.jsx';
+import Tablet from './screens/Tablet.jsx';
+import { forgetMe, rememberMe, rememberedMe } from './tablet.mjs';
+import { offerTabletApp } from './pwa.mjs';
 import { Notice, messageFor } from './screens/parts.jsx';
 import './cice.css';
 
 const COMING = {
   fieldwork: 'Supervisors will follow interviews, quotas and devices here. This screen arrives in a later update.',
   exports: 'CSV and SPSS exports will be built and downloaded here. This screen arrives in a later update.',
-  tablet: 'Interviewers will download their surveys here and work offline. This screen arrives in a later update.',
   members: 'Admins will invite people and set their roles here. This screen arrives in a later update.',
   clients: 'Admins will add clients and their brand here. This screen arrives in a later update.',
   dashboard: 'Your dashboard and signed reports arrive in Release 2.',
 };
 
-export default function CiceApp({ api, base = BASE, onSignOut, preview = false, roleSwitch = null }) {
+// `storage` keeps the field tablet's surveys and interviews (localStorage on a real tablet). With no connection,
+// an interviewer who signed in on this device before opens the tablet from what was kept; nothing else works offline.
+export default function CiceApp({ api, base = BASE, onSignOut, preview = false, roleSwitch = null, storage = globalThis.localStorage }) {
   const [me, setMe] = useState(null);
   const [error, setError] = useState(null);
   const [path, setPath] = useState(() => location.pathname);
@@ -27,9 +31,22 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
   useEffect(() => {
     let active = true;
     setMe(null); setError(null);
-    api.me().then(result => { if (active) setMe(result); }).catch(e => { if (active) setError(e); });
+    api.me().then(result => {
+      if (!active) return;
+      try { if (storage) rememberMe(storage, result); } catch { /* A device that cannot store only loses offline opening. */ }
+      setMe(result);
+    }).catch(e => {
+      if (!active) return;
+      const kept = e.code === 'offline' && storage ? rememberedMe(storage) : null;
+      if (storage && ['sign_in', 'forbidden'].includes(e.code)) forgetMe(storage);
+      if (kept) setMe({ ...kept, offline: true }); else setError(e);
+    });
     return () => { active = false; };
-  }, [api]);
+  }, [api, storage]);
+
+  // The installable app is the interviewer's tablet, on the portal only (the demo has no service worker).
+  const interviewer = Boolean(me?.memberships?.some(m => m.role === 'interviewer'));
+  useEffect(() => { if (interviewer && base === BASE) offerTabletApp(); }, [interviewer, base]);
 
   useEffect(() => {
     const onPop = () => setPath(location.pathname);
@@ -70,6 +87,7 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
   if (route.screen === 'new' && !can(me, 'createSurvey')) route = { screen: 'surveys' };
   const current = nav.find(item => item.id === route.screen) || (['new', 'survey', 'build'].includes(route.screen) ? nav.find(item => item.id === 'surveys') : null);
   const roles = rolesOf(me);
+  const signOut = onSignOut && (() => { if (storage) forgetMe(storage); onSignOut(); });
 
   return <div className="cice cice-shell" data-menu={menuOpen ? 'open' : 'closed'}>
     <a className="cice-skip" href="#cice-main">Skip to content</a>
@@ -77,6 +95,7 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
       <button type="button" className="cice-menu" aria-expanded={menuOpen} aria-controls="cice-sidebar" onClick={() => setMenuOpen(open => !open)}>Menu</button>
       <span className="cice-wordmark">Indago</span>
       {preview && <span className="cice-chip cice-chip--hold">Invented data</span>}
+      {me.offline && <span className="cice-chip cice-chip--hold">Offline</span>}
     </header>
     <nav id="cice-sidebar" className="cice-sidebar" aria-label="Survey platform">
       <div className="cice-sidebar__brand">
@@ -96,7 +115,7 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
         <p className="cice-sidebar__who">{me.name}</p>
         <p className="cice-sidebar__role">{roles.map(role => ROLE_LABELS[role]).join(', ')}</p>
         {roleSwitch}
-        {onSignOut && <button type="button" className="cice-btn cice-btn--quiet cice-btn--sm" onClick={onSignOut}>Sign out</button>}
+        {signOut && !me.offline && <button type="button" className="cice-btn cice-btn--quiet cice-btn--sm" onClick={signOut}>Sign out</button>}
       </div>
     </nav>
     <main id="cice-main" className="cice-main" tabIndex={-1}>
@@ -105,6 +124,9 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
       {route.screen === 'new' && <NewSurvey api={api} go={go} base={base} />}
       {route.screen === 'survey' && <SurveyDetail api={api} me={me} id={route.id} go={go} base={base} />}
       {route.screen === 'build' && <Builder api={api} me={me} id={route.id} go={go} base={base} />}
+      {route.screen === 'tablet' && current && (storage
+        ? <Tablet api={api} me={me} storage={storage} />
+        : <Notice title="Field tablet">This browser cannot keep interviews on the device. Use Chrome, Edge or Safari with private browsing off.</Notice>)}
       {current && !current.ready && <Notice title={current.label}>{COMING[current.id]}</Notice>}
     </main>
   </div>;

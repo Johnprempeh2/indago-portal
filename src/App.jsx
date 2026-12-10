@@ -26,13 +26,15 @@ export default function App() {
     let active = true;
     makeIndagoApi().membership()
       .then(member => { if (active) setOpenAccess(member.openAccess === true); })
-      .catch(error => { if (active) setOpenAccess([401, 403].includes(error.status) ? false : 'error'); });
+      .catch(error => { if (active) setOpenAccess([401, 403].includes(error.status) ? false : error.status ? 'error' : 'offline'); });
     return () => { active = false; };
   }, []);
-  if (openAccess === 'error') return <main className="portal-ui state" role="alert">Access could not be checked. Reload and try again.</main>;
+  const surveysRoute = typeof location !== 'undefined' && (location.pathname === SURVEYS_BASE || location.pathname.startsWith(`${SURVEYS_BASE}/`));
+  // No connection: the survey screens open the field tablet from what this device kept (or say they cannot).
+  if (openAccess === 'offline' && surveysRoute) return <CiceApp api={ciceApi} />;
+  if (openAccess === 'error' || openAccess === 'offline') return <main className="portal-ui state" role="alert">Access could not be checked. Reload and try again.</main>;
   if (openAccess === null) return <main className="portal-ui state" aria-busy="true">Checking access…</main>;
   const interviewRoute = typeof location !== 'undefined' && location.pathname.endsWith('/interview');
-  const surveysRoute = typeof location !== 'undefined' && (location.pathname === SURVEYS_BASE || location.pathname.startsWith(`${SURVEYS_BASE}/`));
   if (interviewRoute && openAccess) return <main className="portal-ui state" role="alert">The interview requires invited sign-in.</main>;
   if (surveysRoute && openAccess) return <main className="portal-ui state" role="alert">The survey platform requires invited sign-in.</main>;
   if (openAccess) return <Workspace key="open-access" openAccess />;
