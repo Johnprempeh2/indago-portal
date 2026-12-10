@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addQuestion, changeType, lockedFacts, moveQuestion, newQuestion, nextCode, nextQuestionId, nextRowId,
-  placeProblems, removeQuestion, sameDefinition, updateQuestion,
+  addItem, addQuestion, changeOp, changeType, clausesOf, conditionFrom, conditionSources, lockedFacts, moveQuestion, newClause, newLoop,
+  newQuestion, newQuota, newRule, nextBlockId, nextCode, nextQuestionId, nextRowId, placeProblems, removeItem, removeQuestion,
+  sameDefinition, setItem, toggleLoopQuestion, updateQuestion,
 } from './builder.mjs';
 import { validate } from './logic.mjs';
 
@@ -58,11 +59,74 @@ test('problems are placed by question, consent or the rest', () => {
   const placed = placeProblems(problems);
   assert.equal(placed.byQuestion.get(0).length, 2);
   assert.equal(placed.consent.length, 1);
-  assert.match(placed.other[0].message, /R1 jumps to zz/);
+  assert.match(placed.byItem.get('rules[0]')[0].message, /R1 jumps to zz/);
+  assert.deepEqual(placed.other, []);
 });
 
 test('two definitions are the same whatever their key order', () => {
   assert.equal(sameDefinition({ a: 1, b: [{ c: 1, d: 2 }] }, { b: [{ d: 2, c: 1 }], a: 1 }), true);
   assert.equal(sameDefinition({ a: 1 }, { a: 2 }), false);
   assert.equal(sameDefinition(null, null), false);
+});
+
+// Invented survey for the logic editor.
+const survey = {
+  schema: 1, consent: { text: 'x', gps: false },
+  questions: [
+    { id: 'q1', type: 'single', text: 'Branch', required: true, choices: [{ code: 1, label: 'North' }, { code: 2, label: 'South' }] },
+    { id: 'q2', type: 'multi', text: 'Tasks', required: true, choices: [{ code: 1, label: 'Deposit' }, { code: 2, label: 'Loan' }] },
+    { id: 'q3', type: 'grid', text: 'Rate', required: true, rows: [{ id: 'wait', label: 'Wait' }] },
+    { id: 'q4', type: 'info', text: 'Thanks' },
+    { id: 'q5', type: 'nps', text: 'Recommend', required: true },
+  ],
+  rules: [{ id: 'R1', kind: 'display', target: 'q5', when: { question: 'q1', op: 'is', value: 1 } }], quotas: [], loops: [],
+};
+const errorsOf = def => validate(def).filter(p => p.severity === 'error');
+
+test('new rules, quotas and loops take the next free id and start valid where they can', () => {
+  assert.equal(nextBlockId(survey, 'R'), 'R2');
+  assert.equal(nextBlockId({ quotas: [{ id: 'R1' }] }, 'R'), 'R2', 'ids are unique across rules, quotas and loops');
+  for (const kind of ['display', 'skip', 'end']) {
+    const def = addItem(survey, 'rules', newRule(survey, kind));
+    assert.deepEqual(errorsOf(def), [], kind);
+  }
+  assert.deepEqual(newRule(survey, 'skip'), { id: 'R2', kind: 'skip', after: 'q1', to: 'q3', when: { question: 'q1', op: 'is', value: 1 } });
+  const quota = { ...newQuota(survey), label: 'North', target: 40 };
+  assert.deepEqual(errorsOf(addItem(survey, 'quotas', quota)), []);
+  const loop = { ...newLoop(survey), label: 'Each task' };
+  assert.deepEqual(loop, { id: 'L1', label: 'Each task', over: 'q2', questions: ['q3'] });
+  assert.deepEqual(errorsOf(addItem(survey, 'loops', loop)), []);
+  assert.deepEqual(toggleLoopQuestion(survey, { ...loop, questions: ['q5'] }, 'q3', true).questions, ['q3', 'q5'], 'kept in survey order');
+});
+
+test('conditions start from the question type and keep their value when the operator allows', () => {
+  assert.deepEqual(newClause(survey, 'q2'), { question: 'q2', op: 'includes', value: 1 });
+  assert.deepEqual(newClause(survey, 'q3'), { question: 'q3', row: 'wait', op: 'is', value: 1 });
+  assert.deepEqual(newClause(survey, 'q5'), { question: 'q5', op: 'is', value: 0 });
+  const clause = { question: 'q5', op: 'gte', value: 9 };
+  assert.deepEqual(changeOp(survey, clause, 'lte'), { question: 'q5', op: 'lte', value: 9 });
+  assert.deepEqual(changeOp(survey, clause, 'between'), { question: 'q5', op: 'between', value: [0, 10] });
+  assert.deepEqual(changeOp(survey, clause, 'answered'), { question: 'q5', op: 'answered' });
+  assert.deepEqual(conditionSources(survey, 2, null).map(q => q.id), ['q1', 'q2']);
+  assert.deepEqual(conditionSources(survey, 2, 'q5').map(q => q.id), ['q1', 'q2', 'q5'], 'a chosen question still shows');
+  assert.deepEqual(conditionSources(survey, null, null).map(q => q.id), ['q1', 'q2', 'q3', 'q5'], 'never an information question');
+});
+
+test('conditions read as one joined list, and groups inside groups are left alone', () => {
+  const one = { question: 'q1', op: 'is', value: 1 };
+  assert.deepEqual(clausesOf(one), { join: 'all', clauses: [one] });
+  assert.deepEqual(clausesOf({ any: [one, one] }), { join: 'any', clauses: [one, one] });
+  assert.deepEqual(clausesOf(undefined), { join: 'all', clauses: [] });
+  assert.equal(clausesOf({ all: [one, { any: [one] }] }), null);
+  assert.deepEqual(conditionFrom('any', [one]), one);
+  assert.deepEqual(conditionFrom('any', [one, one]), { any: [one, one] });
+});
+
+test('logic list edits return a new definition', () => {
+  const before = JSON.stringify(survey);
+  const rule = { ...survey.rules[0], target: 'q3' };
+  assert.equal(setItem(survey, 'rules', 0, rule).rules[0].target, 'q3');
+  assert.deepEqual(removeItem(survey, 'rules', 0).rules, []);
+  assert.equal(addItem({ schema: 1 }, 'loops', { id: 'L1' }).loops.length, 1);
+  assert.equal(JSON.stringify(survey), before);
 });

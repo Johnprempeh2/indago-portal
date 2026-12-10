@@ -622,6 +622,9 @@ function conditionKind(question, cond) {
   return NUMBER_TYPES.has(question.type) ? 'number' : 'text';
 }
 
+// The operators a condition may use on a question, or on one row of a grid. The builder offers only these.
+export const operatorsFor = (question, row) => (question ? OPS[conditionKind(question, { row })] : []);
+
 // `limit`: a condition may use only questions before this index (null: any question). `scope`: the loop the rule acts
 // in, the only loop whose questions it may use (null: outside every loop).
 function conditionProblems(def, cond, limit, path, name, scope = null, member = membership(def)) {

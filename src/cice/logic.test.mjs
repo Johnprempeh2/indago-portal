@@ -384,3 +384,12 @@ test('explainFlow gives one entry per iteration', () => {
     questionId: 'q8', shown: false, kind: 'loop', text: 'Not asked: L1 repeats for each answer at q2, and there were none',
   });
 });
+
+test('operatorsFor offers the operators validate accepts for each kind of question', async () => {
+  const { operatorsFor } = await import('./logic.mjs');
+  assert.deepEqual(operatorsFor({ type: 'multi' }), ['answered', 'not_answered', 'includes', 'excludes', 'count_gte']);
+  assert.deepEqual(operatorsFor({ type: 'grid' }), ['answered', 'not_answered']);
+  assert.ok(operatorsFor({ type: 'grid' }, 'wait').includes('between'));
+  assert.ok(operatorsFor({ type: 'dropdown' }).includes('any_of'));
+  assert.deepEqual(operatorsFor(undefined), []);
+});
