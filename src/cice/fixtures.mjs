@@ -223,6 +223,24 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
   // Respondents' responses by resume key: { linkId, status, version }.
   const respondents = new Map();
   const exports = new Map();
+  // Signed wave reports by survey id (GRE-8103): wave 2's is signed; wave 3 has none yet.
+  const baseOf = survey => {
+    const newest = stored.get(survey.id).versions.at(-1);
+    return summarise(newest.definition, fixtureRatings(survey, newest.definition), null).base;
+  };
+  const reports = new Map([[SURVEYS[1].id, { version: 1, signedAt: '2026-10-14T10:30:00Z', by: 'Ama Researcher', base: baseOf(surveys[1]) }]]);
+  const reportStatus = survey => {
+    const signed = reports.get(survey.id);
+    return { signedOff: signed ? { version: signed.version, by: writer ? signed.by : null, at: signed.signedAt, base: signed.base } : null,
+      latestVersion: stored.get(survey.id).versions.at(-1)?.number ?? null };
+  };
+  // The preview stands in a short note for the PowerPoint or PDF file the portal's server builds.
+  const reportNote = (survey, format, version, signed) => {
+    const slug = survey.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const text = `Preview only: invented data. On the portal this is the ${signed ? 'signed' : 'live'} ${format === 'pdf' ? 'PDF' : 'PowerPoint'} report, version ${version}.\r\n`;
+    return { ok: true, status: 200, headers: new Headers({ 'Content-Disposition': `attachment; filename="${slug}-report-v${version}-preview-note.txt"` }),
+      blob: async () => new Blob([text], { type: 'text/plain' }), json: async () => ({}) };
+  };
   const staff = ['admin', 'researcher', 'supervisor'].includes(role);
   const writer = ['admin', 'researcher'].includes(role);
   return async (url, init = {}) => {
@@ -238,6 +256,33 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
     if (method === 'GET' && path === 'me') return json(200, me);
     if (method === 'GET' && path === 'clients') {
       return json(200, role === 'client_viewer' ? CLIENTS.filter(c => c.id === me.memberships[0].clientId) : CLIENTS);
+    }
+    const viewing = path.match(/^client\/surveys(?:\/([^/]+)\/(dashboard|report))?$/);
+    if (viewing) {
+      if (role !== 'client_viewer') return fail(403, 'forbidden', 'Your role cannot do this.');
+      if (method !== 'GET') return fail(404, 'not_found', 'This was not found.');
+      const mine = surveys.filter(s => s.clientId === me.memberships[0].clientId && stored.get(s.id).versions.length);
+      const [, id, part] = viewing;
+      if (!id) {
+        return json(200, mine.map(s => {
+          const newest = stored.get(s.id).versions.at(-1);
+          return { id: s.id, name: s.name, service: s.service, wave: s.wave, status: s.status, closes: s.closes, version: newest.number,
+            cuts: reportingOf(newest.definition).cuts,
+            report: reports.get(s.id) ? { version: reports.get(s.id).version, signedAt: reports.get(s.id).signedAt } : null };
+        }));
+      }
+      const survey = mine.find(s => s.id === id);
+      if (!survey) return fail(404, 'not_found', 'This was not found.');
+      const newest = stored.get(survey.id).versions.at(-1);
+      if (part === 'report') {
+        const signed = reports.get(survey.id);
+        if (!signed) return fail(409, 'not_signed_off', 'The wave report is not signed off yet.');
+        return reportNote(survey, searchParams.get('format') === 'pdf' ? 'pdf' : 'pptx', signed.version, true);
+      }
+      const cut = searchParams.get('cut') || null;
+      if (cut !== null && !reportingOf(newest.definition).cuts.some(item => item.id === cut)) return fail(400, 'invalid_request', 'This survey cannot be cut by that. Use one of the cuts the dashboard lists.');
+      return json(200, { surveyId: survey.id, version: newest.number,
+        ...summarise(newest.definition, fixtureRatings(survey, newest.definition), cut, { complementary: true }) });
     }
     const open = path.match(/^public\/([^/]+)(?:\/(start|save))?$/);
     if (open) {
@@ -341,7 +386,7 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
       stored.set(survey.id, { draft: emptyDraft(), versions: [] });
       return json(201, survey);
     }
-    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions|links|exports|dashboard)(?:\/([^/]+))?)?$/);
+    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions|links|exports|dashboard|report)(?:\/([^/]+))?)?$/);
     if (!one) return fail(404, 'not_found', 'That route is not in this preview yet.');
     if (!staff) return fail(403, 'forbidden', 'Your role cannot open surveys.');
     const survey = surveys.find(s => s.id === one[1]);
@@ -359,6 +404,28 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
       const cut = searchParams.get('cut') || null;
       if (cut !== null && !reportingOf(newest.definition).cuts.some(item => item.id === cut)) return fail(400, 'invalid_request', 'This survey cannot be cut by that. Use one of the cuts the dashboard lists.');
       return json(200, { surveyId: survey.id, version: newest.number, ...summarise(newest.definition, fixtureRatings(survey, newest.definition), cut) });
+    }
+    if (sub === 'report') {
+      const newest = own.versions.at(-1);
+      if (!subId && method === 'GET') {
+        if (!newest) return fail(400, 'invalid_request', 'Launch this survey before you download its report.');
+        if (!['pptx', 'pdf'].includes(searchParams.get('format'))) return fail(400, 'invalid_request', 'Ask for format pptx or pdf.');
+        return reportNote(survey, searchParams.get('format'), newest.number, false);
+      }
+      if (subId === 'status' && method === 'GET') return json(200, reportStatus(survey));
+      if (subId !== 'sign-off' || !['POST', 'DELETE'].includes(method)) return fail(404, 'not_found', 'This was not found.');
+      if (!writer) return fail(403, 'forbidden', 'Your role cannot do this.');
+      if (method === 'DELETE') {
+        if (!reports.delete(survey.id)) return fail(404, 'not_signed_off', 'This report is not signed off.');
+        return json(200, reportStatus(survey));
+      }
+      if (!Number.isSafeInteger(body?.version) || body.version < 1) return fail(400, 'invalid_request', 'Send the version you reviewed.');
+      if (!newest) return fail(400, 'invalid_request', 'Launch this survey before you sign off its report.');
+      if (body.version !== newest.number) {
+        return json(409, { error: `Version ${newest.number} is the newest. Review its report, then sign it off.`, code: 'stale', latestVersion: newest.number });
+      }
+      reports.set(survey.id, { version: newest.number, signedAt: new Date().toISOString(), by: me.name, base: baseOf(survey) });
+      return json(200, reportStatus(survey));
     }
     if (sub === 'links') {
       // The server answers 404 to a supervisor's list and 403 to a supervisor's change.

@@ -46,6 +46,16 @@ export function Link({ to, base, go, className, children }) {
   }}>{children}</a>;
 }
 
+// Hands a downloaded file to the browser to save.
+export function saveBlob(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
 export function formatDate(value) {
   if (!value) return '';
   const date = new Date(value.length === 10 ? `${value}T00:00:00Z` : value);

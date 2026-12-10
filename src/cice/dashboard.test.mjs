@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { firstCut, heldCount, launchedSurveys, measuresOf, scoreView, unitText } from './dashboard.mjs';
+import { firstCut, heldCount, partnerHeld, launchedSurveys, measuresOf, scoreView, unitText } from './dashboard.mjs';
 
 test('a held score shows only its count, never a value or a bar', () => {
   assert.deepEqual(scoreView('csat', { n: 12, held: true }), { held: true, n: 12, text: 'Held', detail: '12 of 30 ratings needed', bar: null });
@@ -30,6 +30,8 @@ test('measures, units, cuts and launched surveys', () => {
   assert.equal(firstCut(cuts, ''), '', 'whole survey only, when asked for');
   assert.equal(firstCut(cuts, 'gone'), 'q1');
   assert.equal(firstCut([], undefined), '');
-  assert.equal(heldCount({ cells: [{ held: true }, { held: false }] }), 1);
+  assert.equal(heldCount({ minBase: 30, cells: [{ held: true, base: 25 }, { held: false, base: 90 }, { held: true, base: 71 }] }), 1, 'a partner hold is not under 30');
+  assert.equal(partnerHeld({ minBase: 30, cells: [{ held: true, base: 71, measures: { csat: { n: 71, held: true } } }] }), true);
+  assert.equal(partnerHeld({ minBase: 30, cells: [{ held: true, base: 25, measures: { csat: { n: 25, held: true } } }] }), false);
   assert.deepEqual(launchedSurveys([{ id: 'a', currentVersion: null }, { id: 'b', currentVersion: 2 }]).map(s => s.id), ['b']);
 });

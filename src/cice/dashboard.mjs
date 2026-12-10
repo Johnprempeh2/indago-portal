@@ -46,5 +46,32 @@ export function firstCut(cuts, wanted) {
   return cuts[0]?.id ?? '';
 }
 
+// Loads one dashboard. Without a cut in hand, the first answer names the survey's cuts; then ask for the first one.
+// `fetch(surveyId, cut)` is api.dashboard for staff and api.clientDashboard for client viewers.
+export async function loadDashboard(fetch, surveyId, wanted) {
+  let data = await fetch(surveyId, wanted || undefined);
+  const cut = firstCut(data.cuts, wanted);
+  if (cut && cut !== data.cut) data = await fetch(surveyId, cut);
+  return data;
+}
+
+// The view in the address (`?survey=<id>&cut=<id>`), so a dashboard view can be shared with someone who may see it.
+export function readView(search = location.search) {
+  const params = new URLSearchParams(search);
+  return { survey: params.get('survey') || '', cut: params.has('cut') ? params.get('cut') : undefined };
+}
+export function writeView(survey, cut) {
+  const params = new URLSearchParams(location.search);
+  params.set('survey', survey);
+  params.set('cut', cut || '');
+  history.replaceState(null, '', `${location.pathname}?${params}`);
+}
+
 // Held groups in a cut, for the sentence under the table.
-export const heldCount = data => (data?.cells || []).filter(cell => cell.held).length;
+// Only groups under the minimum count; a group held as a partner (client dashboards) is told apart by partnerHeld.
+export const heldCount = data => (data?.cells || []).filter(cell => cell.held && cell.base < data.minBase).length;
+
+// True when the server held a score with enough ratings (a complementary hold, client dashboards only), so a held
+// group cannot be worked out as the total minus the groups shown.
+export const partnerHeld = data => (data?.cells || []).some(cell =>
+  Object.values(cell.measures || {}).some(score => score?.held && score.n >= data.minBase));

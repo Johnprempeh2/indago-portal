@@ -34,6 +34,20 @@ function caller(fetcher) {
 
 export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
   const call = caller(fetcher);
+  // A file download: { blob, disposition }, or the server's error as a CiceError.
+  const file = async path => {
+    let response;
+    try {
+      response = await fetcher(`/api/cice/${path}`, { method: 'GET', credentials: 'same-origin' });
+    } catch {
+      throw new CiceError('The survey service could not be reached. Check your connection and try again.', 0, 'offline');
+    }
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new CiceError(result.error || 'The file could not be downloaded.', response.status, result.code || 'unknown');
+    }
+    return { blob: await response.blob(), disposition: response.headers.get('Content-Disposition') };
+  };
   const query = params => {
     const pairs = Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== '');
     return pairs.length ? `?${new URLSearchParams(pairs)}` : '';
@@ -66,21 +80,20 @@ export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
     // Exports (admins, researchers and the survey's supervisors). The server builds the file in the background.
     startExport: (id, body) => call('POST', `surveys/${encodeURIComponent(id)}/exports`, body),
     exportStatus: exportId => call('GET', `exports/${encodeURIComponent(exportId)}`),
-    exportFile: async exportId => {
-      let response;
-      try {
-        response = await fetcher(`/api/cice/exports/${encodeURIComponent(exportId)}/file`, { method: 'GET', credentials: 'same-origin' });
-      } catch {
-        throw new CiceError('The survey service could not be reached. Check your connection and try again.', 0, 'offline');
-      }
-      if (!response.ok) {
-        const result = await response.json().catch(() => ({}));
-        throw new CiceError(result.error || 'The file could not be downloaded.', response.status, result.code || 'unknown');
-      }
-      return { blob: await response.blob(), disposition: response.headers.get('Content-Disposition') };
-    },
+    exportFile: exportId => file(`exports/${encodeURIComponent(exportId)}/file`),
     // Live dashboard (admins, researchers and the survey's supervisors). The server applies the 30-rating hold.
     dashboard: (id, cut) => call('GET', `surveys/${encodeURIComponent(id)}/dashboard${query({ cut })}`),
+    // Wave report (GRE-8103): the live report to review, and its sign-off. Signing freezes the newest version's report
+    // as client viewers will see it; signing again replaces it; withdrawing takes it away from clients.
+    report: (id, format) => file(`surveys/${encodeURIComponent(id)}/report${query({ format })}`),
+    reportStatus: id => call('GET', `surveys/${encodeURIComponent(id)}/report/status`),
+    signOff: (id, version) => call('POST', `surveys/${encodeURIComponent(id)}/report/sign-off`, { version }),
+    withdrawSignOff: id => call('DELETE', `surveys/${encodeURIComponent(id)}/report/sign-off`),
+    // Client viewers: their own client's launched surveys, the dashboard with complementary holds, and the signed
+    // wave report only (409 not_signed_off until Indago signs one off). No response data and no exports.
+    clientSurveys: () => call('GET', 'client/surveys'),
+    clientDashboard: (id, cut) => call('GET', `client/surveys/${encodeURIComponent(id)}/dashboard${query({ cut })}`),
+    clientReport: (id, format) => file(`client/surveys/${encodeURIComponent(id)}/report${query({ format })}`),
     // Field tablet (interviewers only).
     assignments: () => call('GET', 'field/assignments'),
     sync: ({ deviceId, pendingCount, interviews }) => call('POST', 'field/sync', { deviceId, pendingCount, interviews }),

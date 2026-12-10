@@ -1,28 +1,21 @@
 // Results (admins, researchers and the survey's supervisors): the live dashboard of a launched survey, for the whole
 // survey and cut by branch, region or any other single-choice question. Scores come from the server, from complete
 // interviews only, with the 30-rating hold already applied. `?survey=<id>&cut=<id>` in the address opens one view.
+// Under the scores: the survey's wave report, to review, sign off for the client and send the client's link.
 import React, { useEffect, useMemo, useState } from 'react';
-import { firstCut, launchedSurveys } from '../dashboard.mjs';
+import { launchedSurveys, loadDashboard, readView, writeView } from '../dashboard.mjs';
 import { DashboardBody } from './Dashboard.jsx';
-import { PageHeader, messageFor } from './parts.jsx';
+import WaveReport from './WaveReport.jsx';
+import { BASE, can } from '../nav.mjs';
+import { PageHeader, messageFor, saveBlob } from './parts.jsx';
 
 const timeText = date => date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
-function readAddress() {
-  const params = new URLSearchParams(location.search);
-  return { survey: params.get('survey') || '', cut: params.has('cut') ? params.get('cut') : undefined };
-}
-function writeAddress(survey, cut) {
-  const params = new URLSearchParams(location.search);
-  params.set('survey', survey);
-  if (cut) params.set('cut', cut); else params.set('cut', '');
-  history.replaceState(null, '', `${location.pathname}?${params}`);
-}
-
-export default function Results({ api }) {
+// `saveFile` is only swapped by the tests.
+export default function Results({ api, me, base = BASE, saveFile = saveBlob }) {
   const [list, setList] = useState(null);
   const [error, setError] = useState(null);
-  const [choice, setChoice] = useState(readAddress);
+  const [choice, setChoice] = useState(() => readView());
   const [view, setView] = useState({ data: null, error: null, loading: false, at: null });
   const [tick, setTick] = useState(0);
 
@@ -36,20 +29,14 @@ export default function Results({ api }) {
 
   const surveyId = list && (list.surveys.some(s => s.id === choice.survey) ? choice.survey : list.surveys[0]?.id);
 
-  // Load the dashboard. Without a cut in hand, the first answer names the survey's cuts; then ask for the first one.
   useEffect(() => {
     if (!surveyId) return undefined;
     let active = true;
     setView(current => ({ ...current, loading: true, error: null }));
-    (async () => {
-      let data = await api.dashboard(surveyId, choice.cut || undefined);
-      const cut = firstCut(data.cuts, choice.cut);
-      if (cut && cut !== data.cut) data = await api.dashboard(surveyId, cut);
-      return data;
-    })().then(data => {
+    loadDashboard(api.dashboard, surveyId, choice.cut).then(data => {
       if (!active) return;
       setView({ data, error: null, loading: false, at: new Date() });
-      writeAddress(surveyId, data.cut || '');
+      writeView(surveyId, data.cut || '');
     }, e => { if (active) setView({ data: null, error: e, loading: false, at: null }); });
     return () => { active = false; };
   }, [api, surveyId, choice.cut, tick]);
@@ -73,6 +60,7 @@ export default function Results({ api }) {
       <p>Launch a survey first. Its scores appear here as interviews come in.</p></section></>;
   }
 
+  const survey = list.surveys.find(item => item.id === surveyId);
   const data = view.data && view.data.surveyId === surveyId ? view.data : null;
   const cuts = data?.cuts || [];
   const cutLabel = cuts.find(cut => cut.id === data?.cut)?.label;
@@ -104,5 +92,7 @@ export default function Results({ api }) {
     {view.error && <p className="cice-alert" role="alert">{messageFor(view.error)}</p>}
     {!data && !view.error && <p className="cice-panel" aria-busy="true">Loading scores…</p>}
     {data && <DashboardBody data={data} cutLabel={cutLabel} />}
+    {survey && <WaveReport key={survey.id} api={api} survey={survey} canSign={can(me, 'signReport')} saveFile={saveFile}
+      clientLink={`${location.origin}${base}/dashboard?survey=${encodeURIComponent(survey.id)}`} />}
   </>;
 }
