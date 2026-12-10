@@ -55,6 +55,9 @@ function Portal() {
   return <Workspace key={session.user.id} />;
 }
 
+const PREVIEW_ROLES = { editor: 'Editor', viewer: 'Viewer', researcher: 'Survey researcher', supervisor: 'Field supervisor',
+  interviewer: 'Interviewer', client_viewer: 'Client viewer' };
+
 function SignIn({ callbackURL = '/portal/indago' }) {
   const [email, setEmail] = useState('');
   const [message, setMessage] = useState('');
@@ -89,7 +92,7 @@ function SignIn({ callbackURL = '/portal/indago' }) {
     {preview && <form onSubmit={submitPreview}>
       <h2>Preview account</h2>
       <label htmlFor="preview-role">Role</label>
-      <select id="preview-role" value={previewRole} onChange={e => setPreviewRole(e.target.value)}><option value="editor">Editor</option><option value="viewer">Viewer</option></select>
+      <select id="preview-role" value={previewRole} onChange={e => setPreviewRole(e.target.value)}>{Object.keys(preview.users).map(role => <option key={role} value={role}>{PREVIEW_ROLES[role] ?? role}</option>)}</select>
       <label htmlFor="preview-password">Password</label>
       <input id="preview-password" type="password" autoComplete="current-password" required value={previewPassword} onChange={e => setPreviewPassword(e.target.value)} />
       <button>Sign in to preview</button>
