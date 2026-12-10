@@ -126,7 +126,7 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
       {route.screen === 'survey' && <SurveyDetail api={api} me={me} id={route.id} go={go} base={base} />}
       {route.screen === 'build' && <Builder api={api} me={me} id={route.id} go={go} base={base} />}
       {route.screen === 'exports' && current && <Exports api={api} />}
-      {route.screen === 'results' && current && <Results api={api} />}
+      {route.screen === 'results' && current && <Results api={api} me={me} base={base} />}
       {route.screen === 'dashboard' && current && <ClientDashboard api={api} />}
       {route.screen === 'tablet' && current && (storage
         ? <Tablet api={api} me={me} storage={storage} />

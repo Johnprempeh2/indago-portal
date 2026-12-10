@@ -83,6 +83,12 @@ export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
     exportFile: exportId => file(`exports/${encodeURIComponent(exportId)}/file`),
     // Live dashboard (admins, researchers and the survey's supervisors). The server applies the 30-rating hold.
     dashboard: (id, cut) => call('GET', `surveys/${encodeURIComponent(id)}/dashboard${query({ cut })}`),
+    // Wave report (GRE-8103): the live report to review, and its sign-off. Signing freezes the newest version's report
+    // as client viewers will see it; signing again replaces it; withdrawing takes it away from clients.
+    report: (id, format) => file(`surveys/${encodeURIComponent(id)}/report${query({ format })}`),
+    reportStatus: id => call('GET', `surveys/${encodeURIComponent(id)}/report/status`),
+    signOff: (id, version) => call('POST', `surveys/${encodeURIComponent(id)}/report/sign-off`, { version }),
+    withdrawSignOff: id => call('DELETE', `surveys/${encodeURIComponent(id)}/report/sign-off`),
     // Client viewers: their own client's launched surveys, the dashboard with complementary holds, and the signed
     // wave report only (409 not_signed_off until Indago signs one off). No response data and no exports.
     clientSurveys: () => call('GET', 'client/surveys'),

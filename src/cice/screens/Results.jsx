@@ -1,14 +1,18 @@
 // Results (admins, researchers and the survey's supervisors): the live dashboard of a launched survey, for the whole
 // survey and cut by branch, region or any other single-choice question. Scores come from the server, from complete
 // interviews only, with the 30-rating hold already applied. `?survey=<id>&cut=<id>` in the address opens one view.
+// Under the scores: the survey's wave report, to review, sign off for the client and send the client's link.
 import React, { useEffect, useMemo, useState } from 'react';
 import { launchedSurveys, loadDashboard, readView, writeView } from '../dashboard.mjs';
 import { DashboardBody } from './Dashboard.jsx';
-import { PageHeader, messageFor } from './parts.jsx';
+import WaveReport from './WaveReport.jsx';
+import { BASE, can } from '../nav.mjs';
+import { PageHeader, messageFor, saveBlob } from './parts.jsx';
 
 const timeText = date => date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
-export default function Results({ api }) {
+// `saveFile` is only swapped by the tests.
+export default function Results({ api, me, base = BASE, saveFile = saveBlob }) {
   const [list, setList] = useState(null);
   const [error, setError] = useState(null);
   const [choice, setChoice] = useState(() => readView());
@@ -56,6 +60,7 @@ export default function Results({ api }) {
       <p>Launch a survey first. Its scores appear here as interviews come in.</p></section></>;
   }
 
+  const survey = list.surveys.find(item => item.id === surveyId);
   const data = view.data && view.data.surveyId === surveyId ? view.data : null;
   const cuts = data?.cuts || [];
   const cutLabel = cuts.find(cut => cut.id === data?.cut)?.label;
@@ -87,5 +92,7 @@ export default function Results({ api }) {
     {view.error && <p className="cice-alert" role="alert">{messageFor(view.error)}</p>}
     {!data && !view.error && <p className="cice-panel" aria-busy="true">Loading scores…</p>}
     {data && <DashboardBody data={data} cutLabel={cutLabel} />}
+    {survey && <WaveReport key={survey.id} api={api} survey={survey} canSign={can(me, 'signReport')} saveFile={saveFile}
+      clientLink={`${location.origin}${base}/dashboard?survey=${encodeURIComponent(survey.id)}`} />}
   </>;
 }

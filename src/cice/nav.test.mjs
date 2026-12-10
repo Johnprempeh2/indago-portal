@@ -100,3 +100,25 @@ test('client viewers call the client routes, and get 409 not_signed_off until a 
   const staff = makeCiceApi(makeFixtureFetch({ role: 'researcher' }));
   await assert.rejects(staff.clientSurveys(), error => error.status === 403);
 });
+
+test('admins and researchers sign off a wave report on the GRE-8103 routes; supervisors only read its status', async () => {
+  for (const role of ['admin', 'researcher', 'supervisor', 'interviewer', 'client_viewer']) {
+    assert.equal(can(me(role), 'signReport'), ['admin', 'researcher'].includes(role), role);
+  }
+  const calls = [];
+  const api = makeCiceApi(makeFixtureFetch({ role: 'researcher', calls }));
+  const id = '5c1e8a40-7d2b-4b8e-8f10-2a9c6e1d0001';
+  assert.deepEqual(await api.reportStatus(id), { signedOff: null, latestVersion: 2 });
+  assert.equal(calls.at(-1).path, `surveys/${id}/report/status`);
+  await assert.rejects(api.signOff(id, 1), error => error.status === 409 && error.code === 'stale');
+  const signed = await api.signOff(id, 2);
+  assert.deepEqual(calls.at(-1), { method: 'POST', path: `surveys/${id}/report/sign-off`, body: { version: 2 } });
+  assert.equal(signed.signedOff.version, 2);
+  assert.ok((await api.report(id, 'pdf')).blob);
+  assert.deepEqual((await api.withdrawSignOff(id)).signedOff, null);
+  assert.equal(calls.at(-1).method, 'DELETE');
+  await assert.rejects(api.withdrawSignOff(id), error => error.status === 404 && error.code === 'not_signed_off');
+  const supervisor = makeCiceApi(makeFixtureFetch({ role: 'supervisor' }));
+  assert.equal((await supervisor.reportStatus('5c1e8a40-7d2b-4b8e-8f10-2a9c6e1d0002')).signedOff.by, null);
+  await assert.rejects(supervisor.signOff(id, 2), error => error.status === 403);
+});

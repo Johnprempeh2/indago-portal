@@ -51,7 +51,8 @@ export function can(me, action) {
   switch (action) {
     case 'createSurvey':
     case 'buildSurvey':
-    case 'manageLinks': return roles.includes('admin') || roles.includes('researcher');
+    case 'manageLinks':
+    case 'signReport': return roles.includes('admin') || roles.includes('researcher');
     case 'readSurveys': return roles.some(role => ['admin', 'researcher', 'supervisor'].includes(role));
     default: return false;
   }
