@@ -142,7 +142,7 @@ test('an admin sees member and client links marked as coming next', async () => 
   const { el, unmount } = start('/portal/indago/surveys/members', { role: 'admin' });
   await until(() => el.querySelector('.cice-notice'), 'the members notice');
   assert.deepEqual(navLabels(el), ['Surveys', 'Fieldwork', 'Exports', 'Members', 'Clients']);
-  assert.equal(el.querySelectorAll('.cice-soon').length, 4);
+  assert.equal(el.querySelectorAll('.cice-soon').length, 3);
   assert.equal(el.querySelector('[aria-current=page]').firstChild.textContent, 'Members');
   click(el.querySelector('.cice-sidebar__item[href="/portal/indago/surveys"]'));
   await until(() => el.querySelector('.cice-wave'), 'the list after clicking Surveys');

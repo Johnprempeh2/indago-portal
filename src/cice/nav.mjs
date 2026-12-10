@@ -16,7 +16,7 @@ export const ROLE_LABELS = {
 const ITEMS = {
   surveys: { id: 'surveys', label: 'Surveys', path: '', ready: true },
   fieldwork: { id: 'fieldwork', label: 'Fieldwork', path: '/fieldwork', ready: false },
-  exports: { id: 'exports', label: 'Exports', path: '/exports', ready: false },
+  exports: { id: 'exports', label: 'Exports', path: '/exports', ready: true },
   tablet: { id: 'tablet', label: 'Field tablet', path: '/tablet', ready: true },
   members: { id: 'members', label: 'Members', path: '/members', ready: false },
   clients: { id: 'clients', label: 'Clients', path: '/clients', ready: false },
