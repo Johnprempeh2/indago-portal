@@ -362,3 +362,45 @@ body:has(.cice) { margin: 0; background: #F7F6FC; }
 .cice-option__hint { display: block; font-weight: 500; font-size: .85rem; color: var(--text-muted); }
 .cice-export__state { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
 .cice-exports .cice-form__row { grid-template-columns: 1fr; }
+
+/* Dashboards: one hue (the brand) for every score bar; held groups get a hatched empty track and a count. */
+.cice-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
+.cice-filters__refresh { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.cice-filters__refresh .cice-caption { margin: 0; min-height: 1.2em; }
+.cice-section-title { margin: 24px 0 12px; font-size: 1.1rem; font-weight: 800; letter-spacing: -.02em; }
+.cice-scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.cice-scores > .cice-panel { margin: 0; }
+.cice-score__label { margin: 0; font-size: .85rem; font-weight: 700; color: var(--text-muted); }
+.cice-score__value { margin: 6px 0 2px; font-size: 2.6rem; font-weight: 800; letter-spacing: -.04em; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.cice-score__value .cice-chip { font-size: .9rem; padding: 4px 12px; vertical-align: middle; }
+.cice-score__detail { margin: 0 0 12px; color: var(--text-muted); font-size: .9rem; }
+.cice-score .cice-caption { margin: 10px 0 0; }
+.cice-bar { position: relative; display: block; height: 8px; border-radius: 4px; background: var(--canvas-sunk); box-shadow: inset 0 0 0 1px var(--line); }
+.cice-bar__fill { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: var(--brand); }
+.cice-bar--zero::after { content: ''; position: absolute; left: calc(50% - 1px); top: -3px; bottom: -3px; width: 2px; border-radius: 1px; background: var(--text-faint); }
+.cice-bar--held { background: repeating-linear-gradient(45deg, var(--canvas-sunk) 0 4px, var(--line) 4px 6px); }
+.cice-cut .cice-eyebrow { margin: 0; }
+.cice-cut .cice-panel__title { margin-bottom: 12px; }
+.cice-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.cice-table th, .cice-table td { padding: 12px 12px 12px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.cice-table thead th { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--text-faint); padding-top: 0; }
+.cice-table tbody th { font-weight: 700; }
+.cice-table .cice-num { text-align: right; padding-right: 24px; }
+.cice-cut__score { min-width: 160px; }
+.cice-cut__value { display: block; font-weight: 800; font-size: 1.15rem; margin-bottom: 6px; }
+.cice-cut__held { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; min-height: 1.6rem; }
+.cice-cut__held small { color: var(--text-muted); font-size: .8rem; }
+.cice-cut .cice-caption { margin: 12px 0 0; }
+@media (max-width: 860px) {
+  .cice-filters .cice-field { flex: 1 1 100%; }
+  .cice-score__value { font-size: 2.1rem; }
+  .cice-cut__table thead { display: none; }
+  .cice-cut__table, .cice-cut__table tbody, .cice-cut__table tr { display: block; }
+  .cice-cut__table tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .cice-cut__table th, .cice-cut__table td { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: 8px; border: 0; padding: 4px 0; text-align: left; }
+  .cice-cut__table tbody th { display: block; font-size: 1.05rem; padding-bottom: 6px; }
+  .cice-cut__table td::before { content: attr(data-label); font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--text-faint); padding-top: 3px; }
+  .cice-table .cice-num { text-align: left; padding-right: 0; }
+  .cice-cut__score { min-width: 0; }
+  .cice-cut__score > .cice-bar { grid-column: 2; }
+}

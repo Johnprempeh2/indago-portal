@@ -8,9 +8,9 @@ const me = (...roles) => ({ memberships: roles.map(role => ({ role, clientId: nu
 const ids = member => navFor(member).map(item => item.id);
 
 test('each role gets its own navigation', () => {
-  assert.deepEqual(ids(me('admin')), ['surveys', 'fieldwork', 'exports', 'members', 'clients']);
-  assert.deepEqual(ids(me('researcher')), ['surveys', 'fieldwork', 'exports']);
-  assert.deepEqual(ids(me('supervisor')), ['surveys', 'fieldwork', 'exports']);
+  assert.deepEqual(ids(me('admin')), ['surveys', 'results', 'fieldwork', 'exports', 'members', 'clients']);
+  assert.deepEqual(ids(me('researcher')), ['surveys', 'results', 'fieldwork', 'exports']);
+  assert.deepEqual(ids(me('supervisor')), ['surveys', 'results', 'fieldwork', 'exports']);
   assert.deepEqual(ids(me('interviewer')), ['tablet']);
   assert.deepEqual(ids(me('client_viewer')), ['dashboard']);
   assert.deepEqual(ids(me()), []);
@@ -19,7 +19,7 @@ test('each role gets its own navigation', () => {
 
 test('two roles merge without repeats, strongest first', () => {
   assert.deepEqual(rolesOf(me('interviewer', 'researcher')), ['researcher', 'interviewer']);
-  assert.deepEqual(ids(me('interviewer', 'researcher')), ['surveys', 'fieldwork', 'exports', 'tablet']);
+  assert.deepEqual(ids(me('interviewer', 'researcher')), ['surveys', 'results', 'fieldwork', 'exports', 'tablet']);
 });
 
 test('only admins and researchers create surveys; supervisors read', () => {

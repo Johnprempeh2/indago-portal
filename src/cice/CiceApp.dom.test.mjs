@@ -85,7 +85,7 @@ function setValue(node, value) {
 test('a researcher sees the survey list grouped by client and service', async () => {
   const { el, warnings, unmount } = start('/portal/indago/surveys', { role: 'researcher' });
   await until(() => el.querySelector('.cice-wave'), 'the survey list');
-  assert.deepEqual(navLabels(el), ['Surveys', 'Fieldwork', 'Exports']);
+  assert.deepEqual(navLabels(el), ['Surveys', 'Results', 'Fieldwork', 'Exports']);
   assert.equal(el.querySelector('[aria-current=page]').firstChild.textContent, 'Surveys');
   assert.deepEqual([...el.querySelectorAll('.cice-group__client')].map(h => h.textContent), ['Harbour Bank (invented)', 'Meridian Insurance (invented)']);
   const waves = [...el.querySelectorAll('.cice-wave__link')].map(a => a.textContent);
@@ -141,7 +141,7 @@ test('an interviewer and a client viewer land on their own screens, never the su
 test('an admin sees member and client links marked as coming next', async () => {
   const { el, unmount } = start('/portal/indago/surveys/members', { role: 'admin' });
   await until(() => el.querySelector('.cice-notice'), 'the members notice');
-  assert.deepEqual(navLabels(el), ['Surveys', 'Fieldwork', 'Exports', 'Members', 'Clients']);
+  assert.deepEqual(navLabels(el), ['Surveys', 'Results', 'Fieldwork', 'Exports', 'Members', 'Clients']);
   assert.equal(el.querySelectorAll('.cice-soon').length, 3);
   assert.equal(el.querySelector('[aria-current=page]').firstChild.textContent, 'Members');
   click(el.querySelector('.cice-sidebar__item[href="/portal/indago/surveys"]'));

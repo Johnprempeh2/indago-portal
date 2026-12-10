@@ -8,6 +8,7 @@ import SurveyDetail from './screens/SurveyDetail.jsx';
 import Builder from './screens/Builder.jsx';
 import Tablet from './screens/Tablet.jsx';
 import Exports from './screens/Exports.jsx';
+import Results from './screens/Results.jsx';
 import { forgetMe, rememberMe, rememberedMe } from './tablet.mjs';
 import { offerTabletApp } from './pwa.mjs';
 import { Notice, messageFor } from './screens/parts.jsx';
@@ -125,6 +126,7 @@ export default function CiceApp({ api, base = BASE, onSignOut, preview = false, 
       {route.screen === 'survey' && <SurveyDetail api={api} me={me} id={route.id} go={go} base={base} />}
       {route.screen === 'build' && <Builder api={api} me={me} id={route.id} go={go} base={base} />}
       {route.screen === 'exports' && current && <Exports api={api} />}
+      {route.screen === 'results' && current && <Results api={api} />}
       {route.screen === 'tablet' && current && (storage
         ? <Tablet api={api} me={me} storage={storage} />
         : <Notice title="Field tablet">This browser cannot keep interviews on the device. Use Chrome, Edge or Safari with private browsing off.</Notice>)}

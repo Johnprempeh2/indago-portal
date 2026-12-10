@@ -15,6 +15,7 @@ export const ROLE_LABELS = {
 
 const ITEMS = {
   surveys: { id: 'surveys', label: 'Surveys', path: '', ready: true },
+  results: { id: 'results', label: 'Results', path: '/results', ready: true },
   fieldwork: { id: 'fieldwork', label: 'Fieldwork', path: '/fieldwork', ready: false },
   exports: { id: 'exports', label: 'Exports', path: '/exports', ready: true },
   tablet: { id: 'tablet', label: 'Field tablet', path: '/tablet', ready: true },
@@ -24,9 +25,9 @@ const ITEMS = {
 };
 
 const BY_ROLE = {
-  admin: ['surveys', 'fieldwork', 'exports', 'members', 'clients'],
-  researcher: ['surveys', 'fieldwork', 'exports'],
-  supervisor: ['surveys', 'fieldwork', 'exports'],
+  admin: ['surveys', 'results', 'fieldwork', 'exports', 'members', 'clients'],
+  researcher: ['surveys', 'results', 'fieldwork', 'exports'],
+  supervisor: ['surveys', 'results', 'fieldwork', 'exports'],
   interviewer: ['tablet'],
   client_viewer: ['dashboard'],
 };

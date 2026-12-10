@@ -1,7 +1,8 @@
 // Invented fixtures in the shapes of "API shape draft 3" (GRE-7883), and a fake fetch that answers
 // /api/cice/* from them. Used by the tests and by /demo/surveys until each server route lands.
 // Every client, person and number here is made up.
-import { checkAnswers, flow, validate } from './logic.mjs';
+import { checkAnswers, flow, reportingOf, validate } from './logic.mjs';
+import { summarise } from '../../netlify/functions/cice/dashboard.mjs';
 
 const CLIENTS = [
   { id: '0b6f2d1e-1c3a-4e1f-9a71-6d2a0c1e7a01', name: 'Harbour Bank (invented)', brand: { logoUrl: null, accent: '#0F5C8C' } },
@@ -93,6 +94,41 @@ const ONBOARDING_DRAFT = {
 };
 
 const copy = value => JSON.parse(JSON.stringify(value));
+
+// Invented answers for the dashboards, made the same way on every run (a small seeded random number generator).
+// The fixture server scores them with the server's own code (dashboard.mjs), 30-rating hold included.
+// Per survey: how many complete interviews each choice of the first question has, and how each one tends to score.
+const RATINGS = {
+  [SURVEYS[0].id]: [{ code: 1, n: 118, lift: 0.6 }, { code: 2, n: 71, lift: 0 }, { code: 3, n: 25, lift: -0.4 }],
+  [SURVEYS[1].id]: [{ code: 1, n: 262, lift: 0.4 }, { code: 2, n: 238, lift: -0.2 }, { code: 3, n: 112, lift: 0.1 }],
+  [SURVEYS[3].id]: [{ code: 1, n: 21, lift: 0.3 }, { code: 2, n: 12, lift: -0.3 }, { code: 3, n: 4, lift: 0 }],
+};
+function seeded(seed) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const pick = (random, min, max, lift) => Math.max(min, Math.min(max, Math.round(min + (max - min) * (0.62 + lift * 0.25 + (random() - 0.5) * 0.7))));
+function fixtureRatings(survey, definition) {
+  const random = seeded(survey.id.charCodeAt(35) * 7919);
+  const [cut] = definition.questions;
+  const rows = [];
+  for (const group of RATINGS[survey.id] || []) {
+    for (let i = 0; i < group.n; i++) {
+      const answers = { [cut.id]: group.code };
+      for (const question of definition.questions) {
+        if (question.type === 'csat' || question.type === 'loyalty') answers[question.id] = pick(random, 1, 5, group.lift);
+        if (question.type === 'nps') answers[question.id] = pick(random, 0, 10, group.lift);
+      }
+      rows.push(answers);
+    }
+  }
+  return rows;
+}
 const lockedOn = (number, owner, definition) => ({
   number, hash: `demo${number}`.padEnd(12, '0'), lockedAt: `2026-11-${String(3 + number * 7).padStart(2, '0')}T09:00:00Z`, lockedBy: owner, definition,
 });
@@ -305,7 +341,7 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
       stored.set(survey.id, { draft: emptyDraft(), versions: [] });
       return json(201, survey);
     }
-    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions|links|exports)(?:\/([^/]+))?)?$/);
+    const one = path.match(/^surveys\/([^/]+)(?:\/(draft|launch|waves|versions|links|exports|dashboard)(?:\/([^/]+))?)?$/);
     if (!one) return fail(404, 'not_found', 'That route is not in this preview yet.');
     if (!staff) return fail(403, 'forbidden', 'Your role cannot open surveys.');
     const survey = surveys.find(s => s.id === one[1]);
@@ -316,6 +352,13 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
     if (sub === 'versions' && subId && method === 'GET') {
       const version = own.versions.find(v => String(v.number) === subId);
       return version ? json(200, copy(version)) : fail(404, 'not_found', 'This was not found.');
+    }
+    if (sub === 'dashboard' && !subId && method === 'GET') {
+      const newest = own.versions.at(-1);
+      if (!newest) return fail(400, 'invalid_request', 'Launch this survey before you open its dashboard.');
+      const cut = searchParams.get('cut') || null;
+      if (cut !== null && !reportingOf(newest.definition).cuts.some(item => item.id === cut)) return fail(400, 'invalid_request', 'This survey cannot be cut by that. Use one of the cuts the dashboard lists.');
+      return json(200, { surveyId: survey.id, version: newest.number, ...summarise(newest.definition, fixtureRatings(survey, newest.definition), cut) });
     }
     if (sub === 'links') {
       // The server answers 404 to a supervisor's list and 403 to a supervisor's change.
