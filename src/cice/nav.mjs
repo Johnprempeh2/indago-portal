@@ -49,7 +49,8 @@ export function can(me, action) {
   const roles = rolesOf(me);
   switch (action) {
     case 'createSurvey':
-    case 'buildSurvey': return roles.includes('admin') || roles.includes('researcher');
+    case 'buildSurvey':
+    case 'manageLinks': return roles.includes('admin') || roles.includes('researcher');
     case 'readSurveys': return roles.some(role => ['admin', 'researcher', 'supervisor'].includes(role));
     default: return false;
   }

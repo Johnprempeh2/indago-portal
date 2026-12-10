@@ -7,10 +7,13 @@ import { isFacilitator, visibleHistory } from './indago/model/audience.mjs';
 import GreatstoneFooter from './indago/GreatstoneFooter.jsx';
 import Interview from './indago/Interview.jsx';
 import CiceApp from './cice/CiceApp.jsx';
-import { makeCiceApi } from './cice/api.mjs';
+import WebSurvey from './cice/screens/WebSurvey.jsx';
+import { makeCiceApi, makePublicSurveyApi } from './cice/api.mjs';
 import { BASE as SURVEYS_BASE } from './cice/nav.mjs';
+import { linkTokenOf } from './cice/weblink.mjs';
 
 const ciceApi = makeCiceApi();
+const publicSurveyApi = makePublicSurveyApi();
 
 const interviewApi = (() => {
   const api = makeIndagoApi();
@@ -19,7 +22,14 @@ const interviewApi = (() => {
     reply: api.replyToInterviewChallenge, reopen: api.reopenInterviewMove, submit: api.submitInterview, draft: api.startInterviewDraft };
 })();
 
+// A survey web link or QR code (/s/<token>) is for respondents: no sign-in and no portal around it.
+// The server refuses it while the portal is in open access.
 export default function App() {
+  const token = typeof location !== 'undefined' ? linkTokenOf(location.pathname) : null;
+  return token ? <WebSurvey api={publicSurveyApi} token={token} /> : <Portal />;
+}
+
+function Portal() {
   const { data: session, isPending } = authClient.useSession();
   const [openAccess, setOpenAccess] = useState(null);
   useEffect(() => {

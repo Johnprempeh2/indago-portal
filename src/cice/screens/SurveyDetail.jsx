@@ -1,7 +1,8 @@
-// One survey: its settings and locked versions, the way into the builder, and starting the next wave
-// from a locked version. Test mode and links join this page in the next pull requests.
+// One survey: its settings and locked versions, the way into the builder, its web links and QR codes,
+// and starting the next wave from a locked version.
 import React, { useEffect, useState } from 'react';
 import { can } from '../nav.mjs';
+import Links from './Links.jsx';
 import { Link, PageHeader, StatusChip, formatDate, progressText, messageFor } from './parts.jsx';
 
 export default function SurveyDetail({ api, me, id, go, base }) {
@@ -46,6 +47,7 @@ export default function SurveyDetail({ api, me, id, go, base }) {
           : <p className="cice-muted">Nothing launched yet. Launching locks a version, and interviews always record the version they used.</p>}
       </section>
     </div>
+    {can(me, 'manageLinks') && <Links api={api} survey={survey} />}
     {builder && survey.versions?.length > 0 && <NextWave api={api} survey={survey} go={go} />}
   </>;
 }
