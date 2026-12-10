@@ -79,6 +79,8 @@ export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
       }
       return { blob: await response.blob(), disposition: response.headers.get('Content-Disposition') };
     },
+    // Live dashboard (admins, researchers and the survey's supervisors). The server applies the 30-rating hold.
+    dashboard: (id, cut) => call('GET', `surveys/${encodeURIComponent(id)}/dashboard${query({ cut })}`),
     // Field tablet (interviewers only).
     assignments: () => call('GET', 'field/assignments'),
     sync: ({ deviceId, pendingCount, interviews }) => call('POST', 'field/sync', { deviceId, pendingCount, interviews }),

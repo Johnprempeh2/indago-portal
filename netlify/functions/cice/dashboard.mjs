@@ -174,19 +174,22 @@ export async function handleDashboard(client, surveyId, url) {
 const clientSurveyOut = row => ({
   id: row.id, name: row.name, service: row.service, wave: row.wave, status: row.status, closes: row.closes,
   version: row.version, cuts: reportingOf(row.definition).cuts,
+  report: row.report_version ? { version: row.report_version, signedAt: row.signed_at } : null,
 });
 
 // Client viewers (Release 2): their own client's launched surveys, read through cice.client_surveys() and
 // cice.client_ratings() only (migration 0018); they never read responses. Every dashboard view is audited.
-//   GET /client/surveys                    → [{ id, name, service, wave, status, closes, version, cuts }]
+//   GET /client/surveys                    → [{ id, name, service, wave, status, closes, version, cuts, report }]
+//                                             report: { version, signedAt } of the signed report, or null
 //   GET /client/surveys/:id/dashboard?cut= → the staff dashboard's shape, with complementary holds
-//   GET /client/surveys/:id/report?format=  → the wave report file (report.mjs), with complementary holds
+//   GET /client/surveys/:id/report?format=  → the signed wave report file (report.mjs); 409 until one is signed
 export async function handleClient(request, client, member, parts, url, { report } = {}) {
   if (member.role !== 'client_viewer') return fail(403, 'forbidden', 'Your role cannot do this.');
   if (request.method !== 'GET' || parts[1] !== 'surveys') return notFound();
   if (parts.length === 2) {
-    const { rows } = await client.query(`SELECT id, name, service, wave, status, closes::text AS closes, version, definition
-      FROM cice.client_surveys() ORDER BY name, wave`);
+    const { rows } = await client.query(`SELECT c.id, c.name, c.service, c.wave, c.status, c.closes::text AS closes, c.version,
+        c.definition, r.version AS report_version, r.signed_at
+      FROM cice.client_surveys() c LEFT JOIN cice.client_reports() r ON r.survey_id = c.id ORDER BY c.name, c.wave`);
     return json(rows.map(clientSurveyOut));
   }
   const surveyId = parts[2];

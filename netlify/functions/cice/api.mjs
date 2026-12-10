@@ -4,7 +4,7 @@ import { BadRequest, bodyOf as readBody, fail, json } from './http.mjs';
 import { handleClient, handleDashboard } from './dashboard.mjs';
 import { handleField, handleProgress } from './field.mjs';
 import { FORMAT_NAMES, createExport, handleExports } from './exports.mjs';
-import { handleClientReport, handleReport } from './report.mjs';
+import { handleClientReport, handleReport, handleSignOff } from './report.mjs';
 
 // Routes under /api/cice for signed-in CICE members (contract "API shape" draft 3 on GRE-7883, section 6).
 // Row-level security in schema cice is the boundary; the role checks here give the screens clear answers.
@@ -105,6 +105,8 @@ const CHANGE_TEXT = {
   export_download: d => `Downloaded the ${FORMAT_NAMES[d.format] ?? ''} export`,
   client_view: d => `Viewed the client dashboard${d.cut ? ` cut by ${d.cut}` : ''}`,
   report_download: d => `Downloaded the ${d.format === 'pdf' ? 'PDF' : 'PowerPoint'} report of version ${d.version}`,
+  report_sign_off: d => `Signed off the report of version ${d.version} (${d.base} ${d.base === 1 ? 'response' : 'responses'})`,
+  report_withdraw: d => `Withdrew the sign-off of the report of version ${d.version}`,
   team: d => `Set the team: ${d.interviewers} interviewer${d.interviewers === 1 ? '' : 's'}, ${d.supervisors} supervisor${d.supervisors === 1 ? '' : 's'}`,
 };
 export const describeChange = (action, detail = {}) => (CHANGE_TEXT[action] || (() => action))(detail);
@@ -170,6 +172,7 @@ async function handleSurveys(request, client, member, parts, url, deps) {
   if (sub === 'progress' && parts.length === 3 && request.method === 'GET') return handleProgress(client, id);
   if (sub === 'dashboard' && parts.length === 3 && request.method === 'GET') return handleDashboard(client, id, url);
   if (sub === 'report' && parts.length === 3 && request.method === 'GET') return handleReport(client, member, id, url);
+  if (sub === 'report' && parts.length === 4) return handleSignOff(request, client, member, id, subId, BUILD.includes(role));
 
   if (sub === 'changes' && parts.length === 3 && request.method === 'GET') {
     if (!BUILD.includes(role)) return forbidden();
