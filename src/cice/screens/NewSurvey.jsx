@@ -40,7 +40,7 @@ export default function NewSurvey({ api, go, base }) {
     setSaving(true); setError(null);
     try {
       const survey = await api.createSurvey(form);
-      go(`/${survey.id}`);
+      go(`/${survey.id}/build`);
     } catch (e) {
       setError(e); setSaving(false);
     }

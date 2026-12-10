@@ -48,7 +48,8 @@ export function navFor(me) {
 export function can(me, action) {
   const roles = rolesOf(me);
   switch (action) {
-    case 'createSurvey': return roles.includes('admin') || roles.includes('researcher');
+    case 'createSurvey':
+    case 'buildSurvey': return roles.includes('admin') || roles.includes('researcher');
     case 'readSurveys': return roles.some(role => ['admin', 'researcher', 'supervisor'].includes(role));
     default: return false;
   }
@@ -61,7 +62,7 @@ export function routeOf(pathname, base = BASE) {
   if (rest === '/new') return { screen: 'new' };
   const item = Object.values(ITEMS).find(entry => entry.path === rest);
   if (item) return { screen: item.id };
-  const survey = rest.match(/^\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
-  if (survey) return { screen: 'survey', id: survey[1].toLowerCase() };
+  const survey = rest.match(/^\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/build)?$/i);
+  if (survey) return { screen: survey[2] ? 'build' : 'survey', id: survey[1].toLowerCase() };
   return { screen: 'surveys' };
 }

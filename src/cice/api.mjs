@@ -44,5 +44,14 @@ export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
       ...(target ? { target: Number(target) } : {}),
       ...(closes ? { closes } : {}),
     }),
+    version: (id, number) => call('GET', `surveys/${encodeURIComponent(id)}/versions/${encodeURIComponent(number)}`),
+    saveDraft: (id, { rowVersion, definition }) => call('PUT', `surveys/${encodeURIComponent(id)}/draft`, { rowVersion, definition }),
+    launch: (id, rowVersion) => call('POST', `surveys/${encodeURIComponent(id)}/launch`, { rowVersion }),
+    newWave: (id, { name, wave, fromVersion, target, closes }) => call('POST', `surveys/${encodeURIComponent(id)}/waves`, {
+      name, wave,
+      ...(fromVersion ? { fromVersion: Number(fromVersion) } : {}),
+      ...(target ? { target: Number(target) } : {}),
+      ...(closes ? { closes } : {}),
+    }),
   };
 }

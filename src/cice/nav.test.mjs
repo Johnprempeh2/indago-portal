@@ -39,6 +39,8 @@ test('paths map to screens under any base', () => {
   assert.deepEqual(routeOf(`${BASE}/new`), { screen: 'new' });
   assert.deepEqual(routeOf(`${BASE}/fieldwork`), { screen: 'fieldwork' });
   assert.deepEqual(routeOf(`${BASE}/${id.toUpperCase()}`), { screen: 'survey', id });
+  assert.deepEqual(routeOf(`${BASE}/${id}/build`), { screen: 'build', id });
+  assert.deepEqual(routeOf(`${BASE}/${id}/other`), { screen: 'surveys' });
   assert.deepEqual(routeOf(`${BASE}/not-a-survey`), { screen: 'surveys' });
   assert.deepEqual(routeOf('/demo/surveys/new', '/demo/surveys'), { screen: 'new' });
 });
@@ -51,7 +53,17 @@ test('the API client sends the contract shapes and keeps the error code', async 
   const survey = await api.createSurvey({ clientId: client.id, name: ' Test ', service: 'Branch', wave: 'Wave 1', target: '120', closes: '' });
   assert.deepEqual(calls.at(-1), { method: 'POST', path: 'surveys', body: { clientId: client.id, name: ' Test ', service: 'Branch', wave: 'Wave 1', target: 120 } });
   assert.equal(survey.status, 'draft');
-  assert.deepEqual(survey.draft.definition.consent, { text: '', gps: false });
+  assert.equal(survey.rowVersion, 1);
+  assert.deepEqual((await api.survey(survey.id)).draft.definition.consent, { text: '', gps: false });
+  await api.saveDraft(survey.id, { rowVersion: 1, definition: { schema: 1, questions: [] } });
+  assert.deepEqual(calls.at(-1), { method: 'PUT', path: `surveys/${survey.id}/draft`, body: { rowVersion: 1, definition: { schema: 1, questions: [] } } });
+  await assert.rejects(api.launch(survey.id, 2), error => error.status === 422 && error.code === 'invalid_definition' && error.problems.length > 0);
+  await assert.rejects(api.saveDraft(survey.id, { rowVersion: 1, definition: { schema: 1, questions: [] } }), error => error.code === 'stale');
+  const live = (await api.surveys({ status: 'live' }))[0];
+  assert.equal((await api.version(live.id, 1)).number, 1);
+  assert.deepEqual(calls.at(-1), { method: 'GET', path: `surveys/${live.id}/versions/1`, body: undefined });
+  await api.newWave(live.id, { name: 'Next', wave: 'Wave 4', fromVersion: '1', target: '', closes: '2027-03-01' });
+  assert.deepEqual(calls.at(-1).body, { name: 'Next', wave: 'Wave 4', fromVersion: 1, closes: '2027-03-01' });
   await api.surveys({ status: 'live', clientId: '' });
   assert.equal(calls.at(-1).path, 'surveys');
   assert.equal((await api.surveys({ status: 'live' })).every(s => s.status === 'live'), true);
