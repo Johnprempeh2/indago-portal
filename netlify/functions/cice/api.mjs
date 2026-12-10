@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { SCHEMA, validate } from '../../../src/cice/logic.mjs';
 import { BadRequest, bodyOf as readBody, fail, json } from './http.mjs';
+import { handleDashboard } from './dashboard.mjs';
 import { handleField, handleProgress } from './field.mjs';
 import { FORMAT_NAMES, createExport, handleExports } from './exports.mjs';
 
@@ -164,6 +165,7 @@ async function handleSurveys(request, client, member, parts, url, deps) {
   }
 
   if (sub === 'progress' && parts.length === 3 && request.method === 'GET') return handleProgress(client, id);
+  if (sub === 'dashboard' && parts.length === 3 && request.method === 'GET') return handleDashboard(client, id, url);
 
   if (sub === 'changes' && parts.length === 3 && request.method === 'GET') {
     if (!BUILD.includes(role)) return forbidden();

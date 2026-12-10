@@ -1,0 +1,127 @@
+import { choicesOf, loopFor, reportingOf, scaleFor } from '../../../src/cice/logic.mjs';
+import { fail, json } from './http.mjs';
+
+// The live dashboard (contract "API shape" on GRE-7883, section 7). Scores are worked out here, from complete
+// responses, and the 30-interview hold is applied here too: a cut with fewer ratings than MIN_BASE gets its count and
+// no score, so a held score never leaves the server.
+//   CSAT: % in the top two points of its scale, and the mean. Loyalty: % in the top two points.
+//   NPS: % scoring 9 or 10 minus % scoring 0 to 6.
+
+export const MIN_BASE = 30;
+
+const notFound = () => fail(404, 'not_found', 'This was not found.');
+const invalid = error => fail(400, 'invalid_request', error);
+
+const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const percent = (part, whole) => Math.round((part / whole) * 100);
+
+// One rating per complete interview, or one per iteration when the measures repeat in a loop. `view` reads like the
+// answers of a single pass: the interview's answers with that iteration's on top.
+function ratingsOf(answers, loop) {
+  if (!loop) return [{ view: answers, iteration: null }];
+  const passes = isObject(answers[loop]) ? Object.entries(answers[loop]) : [];
+  return passes.filter(([code, inner]) => /^-?\d{1,9}$/.test(code) && isObject(inner))
+    .map(([code, inner]) => ({ view: { ...answers, ...inner }, iteration: Number(code) }));
+}
+
+const tally = () => ({ base: 0, csat: { n: 0, top: 0, sum: 0 }, loyalty: { n: 0, top: 0 }, nps: { n: 0, promoters: 0, detractors: 0 } });
+
+function add(cell, values) {
+  if (!Object.values(values).some(value => value !== null)) return;
+  cell.base += 1;
+  const { csat, loyalty, nps } = values;
+  if (csat) { cell.csat.n += 1; cell.csat.sum += csat.value; if (csat.top) cell.csat.top += 1; }
+  if (loyalty) { cell.loyalty.n += 1; if (loyalty.top) cell.loyalty.top += 1; }
+  if (nps) {
+    cell.nps.n += 1;
+    if (nps.value >= 9) cell.nps.promoters += 1;
+    else if (nps.value <= 6) cell.nps.detractors += 1;
+  }
+}
+
+// A measure's score, or only its count when there are too few ratings to show one.
+function scored(measure, counts) {
+  if (counts.n < MIN_BASE) return { n: counts.n, held: true };
+  if (measure === 'csat') return { n: counts.n, held: false, topTwo: percent(counts.top, counts.n), mean: Math.round((counts.sum / counts.n) * 100) / 100 };
+  if (measure === 'loyalty') return { n: counts.n, held: false, topTwo: percent(counts.top, counts.n) };
+  const promoters = percent(counts.promoters, counts.n);
+  const detractors = percent(counts.detractors, counts.n);
+  return { n: counts.n, held: false, score: promoters - detractors, promoters, passives: 100 - promoters - detractors, detractors };
+}
+
+function cellOut(key, label, counts, used) {
+  const held = counts.base < MIN_BASE;
+  const measures = {};
+  for (const measure of ['csat', 'loyalty', 'nps']) {
+    measures[measure] = !used[measure] ? null : held ? { n: counts[measure].n, held: true } : scored(measure, counts[measure]);
+  }
+  return { key, label, base: counts.base, held, measures };
+}
+
+// The dashboard for one survey. `def` is its newest locked version (ids and codes never change between versions);
+// `rows` are the answers of its complete responses; `cut` is a cut id from `reportingOf(def).cuts`, or null.
+export function summarise(def, rows, cut = null) {
+  const reporting = reportingOf(def);
+  const { measures, loop } = reporting;
+  const scales = Object.fromEntries(Object.entries(measures).map(([measure, id]) => [measure,
+    id ? scaleFor((def.questions ?? []).find(question => question.id === id)) : null]));
+  const groups = cut === null ? [] : cut === loop ? loopFor(def, measures.csat ?? measures.loyalty ?? measures.nps).iterations
+    : choicesOf(def, cut);
+  const cells = new Map(groups.map(group => [group.code, tally()]));
+  const total = tally();
+
+  for (const answers of rows) {
+    if (!isObject(answers)) continue;
+    for (const { view, iteration } of ratingsOf(answers, loop)) {
+      const values = {};
+      for (const [measure, id] of Object.entries(measures)) {
+        const value = id ? view[id] : undefined;
+        const scale = scales[measure];
+        values[measure] = scale && typeof value === 'number' && Number.isInteger(value) && value >= scale.min && value <= scale.max
+          ? { value, top: value >= scale.max - 1 } : null;
+      }
+      add(total, values);
+      const group = cut === null ? undefined : cut === loop ? iteration : view[cut];
+      if (cells.has(group)) add(cells.get(group), values);
+    }
+  }
+
+  const used = Object.fromEntries(Object.entries(measures).map(([measure, id]) => [measure, Boolean(id)]));
+  const labelOf = id => (def.questions ?? []).find(question => question.id === id)?.text ?? id;
+  return {
+    minBase: MIN_BASE,
+    unit: loop ? 'iteration' : 'interview',
+    loop,
+    measures: Object.fromEntries(Object.entries(measures).map(([measure, id]) => [measure, id ? { question: id, label: labelOf(id) } : null])),
+    cuts: reporting.cuts,
+    cut,
+    base: total.base,
+    total: cellOut(null, 'All', total, used),
+    cells: groups.map(group => cellOut(group.code, group.label, cells.get(group.code), used)),
+  };
+}
+
+// GET /surveys/:id/dashboard?cut= for admins, researchers and the survey's supervisors (row-level security decides
+// whose responses are read; a survey you cannot see is 404).
+export async function handleDashboard(client, surveyId, url) {
+  const survey = (await client.query(`SELECT s.id,
+      (SELECT v.definition FROM cice.versions v WHERE v.survey_id = s.id ORDER BY v.number DESC LIMIT 1) AS definition,
+      (SELECT max(v.number) FROM cice.versions v WHERE v.survey_id = s.id) AS version
+    FROM cice.surveys s WHERE s.id = $1`, [surveyId])).rows[0];
+  if (!survey) return notFound();
+  if (!survey.definition) return invalid('Launch this survey before you open its dashboard.');
+  const reporting = reportingOf(survey.definition);
+  const cut = url.searchParams.get('cut') || null;
+  if (cut !== null && !reporting.cuts.some(item => item.id === cut)) {
+    return invalid('This survey cannot be cut by that. Use one of the cuts the dashboard lists.');
+  }
+  // Only the answers the dashboard reads leave the database.
+  const keys = [...new Set([
+    ...(reporting.loop ? [reporting.loop] : Object.values(reporting.measures).filter(Boolean)),
+    ...(cut && cut !== reporting.loop ? [cut] : []),
+  ])];
+  const { rows } = await client.query(`SELECT (SELECT coalesce(jsonb_object_agg(k, r.answers -> k), '{}'::jsonb)
+      FROM unnest($2::text[]) AS k WHERE r.answers ? k) AS answers
+    FROM cice.responses r WHERE r.survey_id = $1 AND r.status = 'complete'`, [surveyId, keys]);
+  return json({ surveyId, version: survey.version, ...summarise(survey.definition, rows.map(row => row.answers), cut) });
+}
