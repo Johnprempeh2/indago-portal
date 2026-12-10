@@ -143,13 +143,15 @@ function readPlan(definition, url) {
   if (cut !== null && !reporting.cuts.some(item => item.id === cut)) {
     return { refused: invalid('This survey cannot be cut by that. Use one of the cuts the dashboard lists.') };
   }
-  // The measure keys are listed in a loop too: cice.client_ratings keeps only them inside each pass.
-  const keys = [...new Set([
-    ...(reporting.loop ? [reporting.loop] : []), ...Object.values(reporting.measures).filter(Boolean),
-    ...(cut && cut !== reporting.loop ? [cut] : []),
-  ])];
-  return { cut, keys };
+  return { cut, keys: answerKeys(reporting, cut ? [cut] : []) };
 }
+
+// The answer keys the dashboard reads for these cuts. The measure keys are listed in a loop too:
+// cice.client_ratings keeps only them inside each pass.
+export const answerKeys = (reporting, cuts) => [...new Set([
+  ...(reporting.loop ? [reporting.loop] : []), ...Object.values(reporting.measures).filter(Boolean),
+  ...cuts.filter(cut => cut !== reporting.loop),
+])];
 
 // GET /surveys/:id/dashboard?cut= for admins, researchers and the survey's supervisors (row-level security decides
 // whose responses are read; a survey you cannot see is 404).
@@ -178,7 +180,8 @@ const clientSurveyOut = row => ({
 // cice.client_ratings() only (migration 0018); they never read responses. Every dashboard view is audited.
 //   GET /client/surveys                    → [{ id, name, service, wave, status, closes, version, cuts }]
 //   GET /client/surveys/:id/dashboard?cut= → the staff dashboard's shape, with complementary holds
-export async function handleClient(request, client, member, parts, url) {
+//   GET /client/surveys/:id/report?format=  → the wave report file (report.mjs), with complementary holds
+export async function handleClient(request, client, member, parts, url, { report } = {}) {
   if (member.role !== 'client_viewer') return fail(403, 'forbidden', 'Your role cannot do this.');
   if (request.method !== 'GET' || parts[1] !== 'surveys') return notFound();
   if (parts.length === 2) {
@@ -187,7 +190,8 @@ export async function handleClient(request, client, member, parts, url) {
     return json(rows.map(clientSurveyOut));
   }
   const surveyId = parts[2];
-  if (parts.length !== 4 || parts[3] !== 'dashboard' || !UUID.test(surveyId)) return notFound();
+  if (parts.length !== 4 || !['dashboard', 'report'].includes(parts[3]) || !UUID.test(surveyId)) return notFound();
+  if (parts[3] === 'report') return report(client, member, surveyId, url);
   const survey = (await client.query('SELECT id, version, definition FROM cice.client_surveys() WHERE id = $1', [surveyId])).rows[0];
   if (!survey) return notFound();
   const { cut, keys, refused } = readPlan(survey.definition, url);

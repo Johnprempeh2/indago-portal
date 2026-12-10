@@ -4,6 +4,7 @@ import { BadRequest, bodyOf as readBody, fail, json } from './http.mjs';
 import { handleClient, handleDashboard } from './dashboard.mjs';
 import { handleField, handleProgress } from './field.mjs';
 import { FORMAT_NAMES, createExport, handleExports } from './exports.mjs';
+import { handleClientReport, handleReport } from './report.mjs';
 
 // Routes under /api/cice for signed-in CICE members (contract "API shape" draft 3 on GRE-7883, section 6).
 // Row-level security in schema cice is the boundary; the role checks here give the screens clear answers.
@@ -103,6 +104,7 @@ const CHANGE_TEXT = {
   export: d => `Started ${d.labels === 'labels' ? 'a labelled' : 'a coded'} ${FORMAT_NAMES[d.format] ?? ''} export of ${d.version ? `version ${d.version}` : 'every version'}`,
   export_download: d => `Downloaded the ${FORMAT_NAMES[d.format] ?? ''} export`,
   client_view: d => `Viewed the client dashboard${d.cut ? ` cut by ${d.cut}` : ''}`,
+  report_download: d => `Downloaded the ${d.format === 'pdf' ? 'PDF' : 'PowerPoint'} report of version ${d.version}`,
   team: d => `Set the team: ${d.interviewers} interviewer${d.interviewers === 1 ? '' : 's'}, ${d.supervisors} supervisor${d.supervisors === 1 ? '' : 's'}`,
 };
 export const describeChange = (action, detail = {}) => (CHANGE_TEXT[action] || (() => action))(detail);
@@ -167,6 +169,7 @@ async function handleSurveys(request, client, member, parts, url, deps) {
 
   if (sub === 'progress' && parts.length === 3 && request.method === 'GET') return handleProgress(client, id);
   if (sub === 'dashboard' && parts.length === 3 && request.method === 'GET') return handleDashboard(client, id, url);
+  if (sub === 'report' && parts.length === 3 && request.method === 'GET') return handleReport(client, member, id, url);
 
   if (sub === 'changes' && parts.length === 3 && request.method === 'GET') {
     if (!BUILD.includes(role)) return forbidden();
@@ -443,7 +446,7 @@ export async function handleCice(request, client, member, route, deps = {}) {
     if (parts[0] === 'surveys') return await handleSurveys(request, client, member, parts, url, deps);
     if (parts[0] === 'field') return await handleField(request, client, member, parts);
     if (parts[0] === 'exports') return await handleExports(request, client, member, parts, deps);
-    if (parts[0] === 'client') return await handleClient(request, client, member, parts, url);
+    if (parts[0] === 'client') return await handleClient(request, client, member, parts, url, { report: handleClientReport });
     return notFound();
   } catch (error) {
     if (error instanceof BadRequest) {

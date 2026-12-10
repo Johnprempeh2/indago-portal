@@ -1,5 +1,5 @@
 // Runs the CICE dashboard route against a real database with row-level security. Needs CICE_TEST_DATABASE_URL
-// pointing at a DISPOSABLE database with migrations 0001 to 0018 applied: it empties schema cice first. Skipped
+// pointing at a DISPOSABLE database with migrations 0001 to 0019 applied: it empties schema cice first. Skipped
 // without it. Run it on its own (not in parallel with the other CICE database tests).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,6 +24,17 @@ async function call(who, method, path, body) {
   const response = await withCiceMember(session, (client, member) => handleCice(request, client, member, route, {}), pool);
   return { status: response.status, body: await response.json() };
 }
+
+// A report download: its status and headers, and the body only when it is a file.
+async function download(who, path) {
+  const request = new Request(`https://example.test/api/cice/${path}`);
+  const session = { user: { id: users[who].id, email: users[who].email } };
+  const response = await withCiceMember(session, (client, member) => handleCice(request, client, member, path.split('?')[0], {}), pool);
+  const type = response.headers.get('content-type') ?? '';
+  return { status: response.status, type, name: response.headers.get('content-disposition'),
+    bytes: type.startsWith('application/json') ? null : Buffer.from(await response.arrayBuffer()) };
+}
+const reportRows = async () => (await pool.query("SELECT a.actor, a.detail FROM cice.audit a WHERE a.action = 'report_download' ORDER BY a.id")).rows;
 
 // Invented survey and answers only.
 const definition = {
@@ -161,6 +172,59 @@ test('CICE dashboard against Postgres', { skip }, async t => {
     const elsewhere = await asViewer('viewer', client => client.query(`INSERT INTO cice.audit(actor, action, survey_id)
       VALUES (cice.me(), 'client_view', $1)`, [otherSurvey.id]));
     assert.equal(elsewhere.status, 403);
+  });
+
+  await t.test('staff download the report as PowerPoint or PDF, and each download is audited', async () => {
+    const pptx = await download('researcher', `surveys/${surveyId}/report?format=pptx`);
+    assert.equal(pptx.status, 200);
+    assert.equal(pptx.type, 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    assert.equal(pptx.name, 'attachment; filename="branch-csat-wave-1-v1-report.pptx"');
+    assert.equal(pptx.bytes.subarray(0, 2).toString(), 'PK');
+    const pdf = await download('supervisor', `surveys/${surveyId}/report?format=pdf`);
+    assert.equal(pdf.status, 200);
+    assert.equal(pdf.bytes.subarray(0, 5).toString(), '%PDF-');
+    assert.deepEqual((await reportRows()).map(row => [row.actor, row.detail]),
+      [[users.researcher.memberId, { format: 'pptx', version: 1 }], [users.supervisor.memberId, { format: 'pdf', version: 1 }]]);
+    const changes = (await call('researcher', 'GET', `surveys/${surveyId}/changes`)).body;
+    assert.deepEqual(changes[0], { at: changes[0].at, who: 'Test supervisor', what: 'Downloaded the PDF report of version 1' });
+  });
+
+  await t.test('other roles, another team\'s supervisor and a bad format get no report and leave no audit row', async () => {
+    const before = (await reportRows()).length;
+    assert.equal((await download('otherSupervisor', `surveys/${surveyId}/report?format=pdf`)).status, 404);
+    assert.equal((await download('ama', `surveys/${surveyId}/report?format=pdf`)).status, 403);
+    assert.equal((await download('viewer', `surveys/${surveyId}/report?format=pdf`)).status, 403);
+    assert.equal((await download('researcher', `surveys/${surveyId}/report?format=xlsx`)).status, 400);
+    assert.equal((await reportRows()).length, before);
+  });
+
+  await t.test('client viewers download their own client\'s report with complementary holds; others get 404', async () => {
+    const before = (await reportRows()).length;
+    const pdf = await download('viewer', `client/surveys/${surveyId}/report?format=pdf`);
+    assert.equal(pdf.status, 200);
+    const pptx = await download('viewer', `client/surveys/${surveyId}/report?format=pptx`);
+    assert.equal(pptx.status, 200);
+    // Branch A has 30 and Branch B 29: both are held for clients, so no branch score is in the file.
+    const { unzipSync } = await import('./report.test-helpers.mjs');
+    const chart = unzipSync(pptx.bytes)['ppt/charts/chart2.xml'].toString();
+    assert.match(chart, /Branch A \(n=30\), held/);
+    assert.doesNotMatch(chart, /<c:v>-?\d+<\/c:v>/);
+    assert.equal((await download('otherViewer', `client/surveys/${surveyId}/report?format=pdf`)).status, 404);
+    const rows = await reportRows();
+    assert.deepEqual(rows.slice(before).map(row => [row.actor, row.detail.format]),
+      [[users.viewer.memberId, 'pdf'], [users.viewer.memberId, 'pptx']]);
+  });
+
+  await t.test('the audit policy lets viewers and supervisors write report rows only for surveys they can see', async () => {
+    const as = (who, work) => withCiceMember({ user: { id: users[who].id, email: users[who].email } }, work, pool);
+    const insert = (who, id) => as(who, client => client.query(`INSERT INTO cice.audit(actor, action, survey_id)
+      VALUES (cice.me(), 'report_download', $1)`, [id]));
+    assert.equal((await insert('otherViewer', surveyId)).status, 403);
+    assert.equal((await insert('otherSupervisor', surveyId)).status, 403);
+    assert.equal((await insert('ama', surveyId)).status, 403);
+    assert.equal((await as('viewer', client => client.query(`INSERT INTO cice.audit(actor, action, survey_id)
+      VALUES ($1, 'report_download', $2)`, [users.researcher.memberId, surveyId]))).status, 403);
+    assert.equal((await insert('viewer', surveyId)).rowCount, 1);
   });
 
   await t.test('inside a loop, the rating function keeps only the rating and cut keys of each pass', async () => {
