@@ -117,3 +117,49 @@ test('client viewers and interviewers are refused the staff dashboard before SQL
   const response = await handleCice(new Request(`https://example.test/api/cice/${path}?cut=why`), database, member('admin'), path);
   assert.equal(response.status, 400);
 });
+
+test('complementary holds: with one held group, the smallest shown cell is held too, so the total cannot give it away', () => {
+  const rows = [...many(40, { branch: 1, sat: 5, rec: 10 }), ...many(29, { branch: 2, sat: 1, rec: 0 })];
+  const staff = summarise(branchSurvey, rows, 'branch');
+  assert.deepEqual(staff.cells.map(cell => cell.held), [false, true]);
+  const client = summarise(branchSurvey, rows, 'branch', { complementary: true });
+  assert.deepEqual(client.cells.map(cell => [cell.base, cell.held]), [[40, true], [29, true]]);
+  assert.equal(JSON.stringify(client.cells).includes('topTwo'), false);
+  assert.equal(client.total.measures.csat.topTwo, 58);
+
+  // Two held groups already hide each other; nothing more is held.
+  const three = { ...branchSurvey, questions: [{ ...branchSurvey.questions[0], choices: [...branchSurvey.questions[0].choices,
+    { code: 3, label: 'Branch C' }] }, ...branchSurvey.questions.slice(1)] };
+  const spread = [...rows, ...many(10, { branch: 3, sat: 3, rec: 5 })];
+  assert.deepEqual(summarise(three, spread, 'branch', { complementary: true }).cells.map(cell => cell.held), [false, true, true]);
+});
+
+test('complementary holds count answers with no cut value as a hidden group, and work per measure', () => {
+  // 31 with no branch answer: two hidden groups (Branch B and the unanswered), so Branch A stays shown.
+  const rows = [...many(40, { branch: 1, sat: 5, rec: 10 }), ...many(10, { branch: 2, sat: 1 }), ...many(31, { sat: 4 })];
+  assert.deepEqual(summarise(branchSurvey, rows, 'branch', { complementary: true }).cells.map(cell => cell.held), [false, true]);
+  // Only the unanswered group is hidden, and it is under 30: the smallest cell is held.
+  const unanswered = [...many(40, { branch: 1, sat: 5 }), ...many(35, { branch: 2, sat: 1 }), ...many(5, { sat: 4 })];
+  assert.deepEqual(summarise(branchSurvey, unanswered, 'branch', { complementary: true }).cells.map(cell => cell.held), [false, true]);
+  // Both cells shown, but NPS has 31 and 12 ratings: NPS is held in both, CSAT is not.
+  const nps = [...many(31, { branch: 1, sat: 5, rec: 10 }), ...many(19, { branch: 1, sat: 5 }), ...many(12, { branch: 2, sat: 4, rec: 3 }),
+    ...many(18, { branch: 2, sat: 4 })];
+  const out = summarise(branchSurvey, nps, 'branch', { complementary: true });
+  assert.deepEqual(out.cells.map(cell => [cell.held, cell.measures.csat.held, cell.measures.nps.held]), [[false, false, true], [false, false, true]]);
+  assert.deepEqual(out.cells[0].measures.nps, { n: 31, held: true });
+});
+
+test('client routes are for client viewers only, and refused before SQL for anyone else', async () => {
+  const member = role => ({ id: '11111111-1111-4111-8111-111111111111', user_id: 'u1', email: 'a@example.test', name: 'A', role, client_id: null });
+  const noDatabase = { query() { throw Error('database should not be reached'); } };
+  for (const role of ['admin', 'researcher', 'supervisor', 'interviewer']) {
+    const response = await handleCice(new Request('https://example.test/api/cice/client/surveys'), noDatabase, member(role), 'client/surveys');
+    assert.equal(response.status, 403, role);
+  }
+  const viewer = member('client_viewer');
+  for (const path of ['client/surveys/not-a-uuid/dashboard', 'client', 'client/members']) {
+    assert.equal((await handleCice(new Request(`https://example.test/api/cice/${path}`), noDatabase, viewer, path)).status, 404, path);
+  }
+  const post = new Request('https://example.test/api/cice/client/surveys', { method: 'POST', body: '{}' });
+  assert.equal((await handleCice(post, noDatabase, viewer, 'client/surveys')).status, 404);
+});

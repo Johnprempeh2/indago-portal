@@ -1,5 +1,5 @@
 // Runs the CICE dashboard route against a real database with row-level security. Needs CICE_TEST_DATABASE_URL
-// pointing at a DISPOSABLE database with migrations 0001 to 0017 applied: it empties schema cice first. Skipped
+// pointing at a DISPOSABLE database with migrations 0001 to 0018 applied: it empties schema cice first. Skipped
 // without it. Run it on its own (not in parallel with the other CICE database tests).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,6 +33,7 @@ const definition = {
       choices: [{ code: 1, label: 'Branch A' }, { code: 2, label: 'Branch B' }] },
     { id: 'sat', type: 'csat', text: 'How satisfied were you?', scale: 'standard' },
     { id: 'rec', type: 'nps', text: 'How likely are you to recommend us?' },
+    { id: 'why', type: 'comment', text: 'Why?' },
   ],
   rules: [], quotas: [], loops: [],
   consent: { text: 'Invented consent text for tests.', gps: false },
@@ -68,7 +69,8 @@ test('CICE dashboard against Postgres', { skip }, async t => {
   // 30 complete interviews at Branch A, 29 at Branch B, and some that do not count.
   const add = (status, answers) => pool.query(`INSERT INTO cice.responses(id, survey_id, version, channel, interviewer_id, status,
       consent_at, started_at, ended_at, answers) VALUES ($1, $2, 1, 'tablet', $3, $4, now(), now(), now(), $5)`,
-  [randomUUID(), surveyId, users.ama.memberId, status, { branch: status === 'complete' ? 1 : 2, sat: 1, rec: 0, ...answers }]);
+  [randomUUID(), surveyId, users.ama.memberId, status,
+    { branch: status === 'complete' ? 1 : 2, sat: 1, rec: 0, why: 'Invented comment', ...answers }]);
   for (let i = 0; i < 30; i += 1) await add('complete', { branch: 1, sat: 5, rec: 10 });
   for (let i = 0; i < 29; i += 1) await add('complete', { branch: 2, sat: 4, rec: 7 });
   for (const status of ['screened_out', 'over_quota']) for (let i = 0; i < 5; i += 1) await add(status, {});
@@ -97,5 +99,94 @@ test('CICE dashboard against Postgres', { skip }, async t => {
   await t.test('a cut that is not a single-choice question is refused', async () => {
     assert.equal((await call('researcher', 'GET', `surveys/${surveyId}/dashboard?cut=sat`)).status, 400);
     assert.equal((await call('researcher', 'GET', `surveys/${surveyId}/dashboard?cut=nope`)).status, 400);
+  });
+
+  // A second client with its own viewer and survey, and a draft survey of the first client that viewers never see.
+  const other = (await call('admin', 'POST', 'clients', { name: 'Other Test Bank' })).body;
+  const otherViewer = await pool.query(`INSERT INTO cice.members(email, name, role, client_id) VALUES ('other@example.test',
+    'Other viewer', 'client_viewer', $1) RETURNING id`, [other.id]);
+  users.otherViewer = { id: 'user-other', email: 'other@example.test', memberId: otherViewer.rows[0].id };
+  const otherSurvey = (await call('researcher', 'POST', 'surveys', { clientId: other.id, name: 'Other CSAT', service: 'Retail', wave: 'Wave 1' })).body;
+  const otherVersion = (await call('researcher', 'PUT', `surveys/${otherSurvey.id}/draft`, { rowVersion: otherSurvey.rowVersion, definition })).body.rowVersion;
+  await call('researcher', 'POST', `surveys/${otherSurvey.id}/launch`, { rowVersion: otherVersion });
+  await call('researcher', 'POST', 'surveys', { clientId: bank.id, name: 'Draft only', service: 'Retail', wave: 'Wave 2' });
+
+  await t.test('client viewers list only their own client\'s launched surveys', async () => {
+    const response = await call('viewer', 'GET', 'client/surveys');
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.map(item => [item.id, item.version, item.status]), [[surveyId, 1, 'live']]);
+    assert.deepEqual(response.body[0].cuts.map(cut => cut.id), ['branch']);
+    assert.equal(JSON.stringify(response.body).includes('definition'), false);
+    assert.deepEqual((await call('otherViewer', 'GET', 'client/surveys')).body.map(item => item.id), [otherSurvey.id]);
+    assert.equal((await call('researcher', 'GET', 'client/surveys')).status, 403);
+  });
+
+  await t.test('the client dashboard adds complementary holds, and every view is audited', async () => {
+    const response = await call('viewer', 'GET', `client/surveys/${surveyId}/dashboard?cut=branch`);
+    assert.equal(response.status, 200);
+    assert.equal(response.body.base, 59);
+    assert.deepEqual(response.body.cells.map(cell => [cell.base, cell.held]), [[30, true], [29, true]]);
+    assert.equal(JSON.stringify(response.body.cells).includes('topTwo'), false);
+    assert.equal(response.body.total.measures.nps.score, 51);
+    assert.equal((await call('viewer', 'GET', `client/surveys/${surveyId}/dashboard`)).status, 200);
+    assert.equal((await call('viewer', 'GET', `client/surveys/${surveyId}/dashboard?cut=why`)).status, 400);
+    const changes = (await call('researcher', 'GET', `surveys/${surveyId}/changes`)).body;
+    assert.deepEqual(changes.slice(0, 2).map(change => [change.who, change.what]),
+      [['Test viewer', 'Viewed the client dashboard'], ['Test viewer', 'Viewed the client dashboard cut by branch']]);
+  });
+
+  await t.test('another client\'s viewer gets 404 and leaves no audit row; staff routes stay closed to viewers', async () => {
+    const before = (await pool.query("SELECT count(*)::int AS n FROM cice.audit WHERE action = 'client_view'")).rows[0].n;
+    assert.equal((await call('otherViewer', 'GET', `client/surveys/${surveyId}/dashboard`)).status, 404);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM cice.audit WHERE action = 'client_view'")).rows[0].n, before);
+    for (const path of [`surveys/${surveyId}`, `surveys/${surveyId}/progress`, `surveys/${surveyId}/responses`, 'surveys']) {
+      assert.equal((await call('viewer', 'GET', path)).status, 403, path);
+    }
+  });
+
+  await t.test('in the database, viewers read no responses and the rating function never returns free text', async () => {
+    const asViewer = (who, work) => withCiceMember({ user: { id: users[who].id, email: users[who].email } }, work, pool);
+    const seen = await asViewer('viewer', async client => ({
+      responses: (await client.query('SELECT count(*)::int AS n FROM cice.responses')).rows[0].n,
+      surveys: (await client.query('SELECT count(*)::int AS n FROM cice.surveys')).rows[0].n,
+      versions: (await client.query('SELECT count(*)::int AS n FROM cice.versions')).rows[0].n,
+      ratings: (await client.query("SELECT r FROM cice.client_ratings($1, ARRAY['why', 'sat', 'branch']) AS r", [surveyId])).rows,
+      other: (await client.query("SELECT r FROM cice.client_ratings($1, ARRAY['sat']) AS r", [otherSurvey.id])).rows.length,
+    }));
+    assert.deepEqual({ ...seen, ratings: seen.ratings.length }, { responses: 0, surveys: 0, versions: 0, ratings: 59, other: 0 });
+    assert.deepEqual(Object.keys(seen.ratings[0].r).sort(), ['branch', 'sat']);
+    const forged = await asViewer('viewer', client => client.query(`INSERT INTO cice.audit(actor, action, survey_id)
+      VALUES (cice.me(), 'launch', $1)`, [surveyId]));
+    assert.equal(forged.status, 403);
+    const elsewhere = await asViewer('viewer', client => client.query(`INSERT INTO cice.audit(actor, action, survey_id)
+      VALUES (cice.me(), 'client_view', $1)`, [otherSurvey.id]));
+    assert.equal(elsewhere.status, 403);
+  });
+
+  await t.test('inside a loop, the rating function keeps only the rating and cut keys of each pass', async () => {
+    const looped = {
+      schema: 1,
+      questions: [
+        { id: 'sectors', type: 'multi', text: 'Which sectors do you use?', choices: [{ code: 1, label: 'Banking' }, { code: 2, label: 'Insurance' }] },
+        { id: 'company', type: 'single', text: 'Which company?', choices: [{ code: 1, label: 'Company One' }, { code: 2, label: 'Company Two' }] },
+        { id: 'sat', type: 'csat', text: 'How satisfied are you?', scale: 'standard' },
+        { id: 'note', type: 'comment', text: 'Anything to add?' },
+      ],
+      loops: [{ id: 'L1', label: 'Each sector', over: 'sectors', questions: ['company', 'sat', 'note'] }],
+      rules: [], quotas: [],
+      consent: { text: 'Invented consent text for tests.', gps: false },
+    };
+    const created = (await call('researcher', 'POST', 'surveys', { clientId: bank.id, name: 'Sectors', service: 'Retail', wave: 'Wave 1' })).body;
+    const version = (await call('researcher', 'PUT', `surveys/${created.id}/draft`, { rowVersion: created.rowVersion, definition: looped })).body.rowVersion;
+    assert.equal((await call('researcher', 'POST', `surveys/${created.id}/launch`, { rowVersion: version })).status, 200);
+    await pool.query(`INSERT INTO cice.responses(id, survey_id, version, channel, interviewer_id, status, consent_at, started_at,
+      ended_at, answers) VALUES ($1, $2, 1, 'tablet', $3, 'complete', now(), now(), now(), $4)`,
+    [randomUUID(), created.id, users.ama.memberId, { sectors: [1, 2], L1: { 1: { company: 1, sat: 5, note: 'Invented' }, 2: { company: 2, sat: 2, note: 'Invented' } } }]);
+    const rows = await withCiceMember({ user: { id: users.viewer.id, email: users.viewer.email } }, async client =>
+      (await client.query("SELECT r FROM cice.client_ratings($1, ARRAY['L1', 'sat', 'note', 'sectors']) AS r", [created.id])).rows, pool);
+    assert.deepEqual(rows.map(row => row.r), [{ L1: { 1: { sat: 5 }, 2: { sat: 2 } } }]);
+    const dashboard = await call('viewer', 'GET', `client/surveys/${created.id}/dashboard?cut=L1`);
+    assert.equal(dashboard.status, 200);
+    assert.deepEqual([dashboard.body.unit, dashboard.body.base], ['iteration', 2]);
   });
 });

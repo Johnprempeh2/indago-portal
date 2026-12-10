@@ -9,6 +9,8 @@ import { fail, json } from './http.mjs';
 
 export const MIN_BASE = 30;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const notFound = () => fail(404, 'not_found', 'This was not found.');
 const invalid = error => fail(400, 'invalid_request', error);
 
@@ -49,18 +51,49 @@ function scored(measure, counts) {
   return { n: counts.n, held: false, score: promoters - detractors, promoters, passives: 100 - promoters - detractors, detractors };
 }
 
-function cellOut(key, label, counts, used) {
-  const held = counts.base < MIN_BASE;
+// `hide` holds a cell, or single measures in it, on top of the 30-interview hold (complementary holds below).
+function cellOut(key, label, counts, used, hide = {}) {
+  const held = counts.base < MIN_BASE || Boolean(hide.all);
   const measures = {};
   for (const measure of ['csat', 'loyalty', 'nps']) {
-    measures[measure] = !used[measure] ? null : held ? { n: counts[measure].n, held: true } : scored(measure, counts[measure]);
+    measures[measure] = !used[measure] ? null : held || hide[measure] ? { n: counts[measure].n, held: true }
+      : scored(measure, counts[measure]);
   }
   return { key, label, base: counts.base, held, measures };
 }
 
+// One held group can be worked out as the total minus the groups shown. When exactly one hidden group has ratings
+// (a held cell, or the ratings that fall in no cell because the cut was not answered) and it is under 30, the
+// smallest shown cell is held too. Returns that cell's index, or -1.
+function partnerFor(ns, hidden, rest) {
+  const hiddenNs = [...ns.filter((n, index) => hidden[index] && n > 0), ...(rest > 0 ? [rest] : [])];
+  if (hiddenNs.length !== 1 || hiddenNs[0] >= MIN_BASE) return -1;
+  let pick = -1;
+  ns.forEach((n, index) => { if (!hidden[index] && n > 0 && (pick < 0 || n < ns[pick])) pick = index; });
+  return pick;
+}
+
+// Complementary holds for a cut, first on whole cells, then on each measure.
+function complementaryHolds(total, cells, used) {
+  const hides = cells.map(cell => ({ all: cell.base < MIN_BASE }));
+  const sum = ns => ns.reduce((all, n) => all + n, 0);
+  const bases = cells.map(cell => cell.base);
+  const whole = partnerFor(bases, hides.map(hide => hide.all), total.base - sum(bases));
+  if (whole >= 0) hides[whole].all = true;
+  for (const measure of ['csat', 'loyalty', 'nps']) {
+    if (!used[measure]) continue;
+    const ns = cells.map(cell => cell[measure].n);
+    const hidden = cells.map((cell, index) => hides[index].all || ns[index] < MIN_BASE);
+    const partner = partnerFor(ns, hidden, total[measure].n - sum(ns));
+    if (partner >= 0) hides[partner][measure] = true;
+  }
+  return hides;
+}
+
 // The dashboard for one survey. `def` is its newest locked version (ids and codes never change between versions);
 // `rows` are the answers of its complete responses; `cut` is a cut id from `reportingOf(def).cuts`, or null.
-export function summarise(def, rows, cut = null) {
+// `complementary` adds the complementary holds (client viewers get them; staff see every cell of 30 or more).
+export function summarise(def, rows, cut = null, { complementary = false } = {}) {
   const reporting = reportingOf(def);
   const { measures, loop } = reporting;
   const scales = Object.fromEntries(Object.entries(measures).map(([measure, id]) => [measure,
@@ -88,6 +121,8 @@ export function summarise(def, rows, cut = null) {
 
   const used = Object.fromEntries(Object.entries(measures).map(([measure, id]) => [measure, Boolean(id)]));
   const labelOf = id => (def.questions ?? []).find(question => question.id === id)?.text ?? id;
+  const counted = groups.map(group => cells.get(group.code));
+  const hides = complementary ? complementaryHolds(total, counted, used) : counted.map(() => ({}));
   return {
     minBase: MIN_BASE,
     unit: loop ? 'iteration' : 'interview',
@@ -97,8 +132,23 @@ export function summarise(def, rows, cut = null) {
     cut,
     base: total.base,
     total: cellOut(null, 'All', total, used),
-    cells: groups.map(group => cellOut(group.code, group.label, cells.get(group.code), used)),
+    cells: groups.map((group, index) => cellOut(group.code, group.label, counted[index], used, hides[index])),
   };
+}
+
+// The cut asked for, and the answer keys the dashboard reads for it. Returns { refused } for a bad cut.
+function readPlan(definition, url) {
+  const reporting = reportingOf(definition);
+  const cut = url.searchParams.get('cut') || null;
+  if (cut !== null && !reporting.cuts.some(item => item.id === cut)) {
+    return { refused: invalid('This survey cannot be cut by that. Use one of the cuts the dashboard lists.') };
+  }
+  // The measure keys are listed in a loop too: cice.client_ratings keeps only them inside each pass.
+  const keys = [...new Set([
+    ...(reporting.loop ? [reporting.loop] : []), ...Object.values(reporting.measures).filter(Boolean),
+    ...(cut && cut !== reporting.loop ? [cut] : []),
+  ])];
+  return { cut, keys };
 }
 
 // GET /surveys/:id/dashboard?cut= for admins, researchers and the survey's supervisors (row-level security decides
@@ -110,18 +160,41 @@ export async function handleDashboard(client, surveyId, url) {
     FROM cice.surveys s WHERE s.id = $1`, [surveyId])).rows[0];
   if (!survey) return notFound();
   if (!survey.definition) return invalid('Launch this survey before you open its dashboard.');
-  const reporting = reportingOf(survey.definition);
-  const cut = url.searchParams.get('cut') || null;
-  if (cut !== null && !reporting.cuts.some(item => item.id === cut)) {
-    return invalid('This survey cannot be cut by that. Use one of the cuts the dashboard lists.');
-  }
+  const { cut, keys, refused } = readPlan(survey.definition, url);
+  if (refused) return refused;
   // Only the answers the dashboard reads leave the database.
-  const keys = [...new Set([
-    ...(reporting.loop ? [reporting.loop] : Object.values(reporting.measures).filter(Boolean)),
-    ...(cut && cut !== reporting.loop ? [cut] : []),
-  ])];
   const { rows } = await client.query(`SELECT (SELECT coalesce(jsonb_object_agg(k, r.answers -> k), '{}'::jsonb)
       FROM unnest($2::text[]) AS k WHERE r.answers ? k) AS answers
     FROM cice.responses r WHERE r.survey_id = $1 AND r.status = 'complete'`, [surveyId, keys]);
   return json({ surveyId, version: survey.version, ...summarise(survey.definition, rows.map(row => row.answers), cut) });
+}
+
+const clientSurveyOut = row => ({
+  id: row.id, name: row.name, service: row.service, wave: row.wave, status: row.status, closes: row.closes,
+  version: row.version, cuts: reportingOf(row.definition).cuts,
+});
+
+// Client viewers (Release 2): their own client's launched surveys, read through cice.client_surveys() and
+// cice.client_ratings() only (migration 0018); they never read responses. Every dashboard view is audited.
+//   GET /client/surveys                    → [{ id, name, service, wave, status, closes, version, cuts }]
+//   GET /client/surveys/:id/dashboard?cut= → the staff dashboard's shape, with complementary holds
+export async function handleClient(request, client, member, parts, url) {
+  if (member.role !== 'client_viewer') return fail(403, 'forbidden', 'Your role cannot do this.');
+  if (request.method !== 'GET' || parts[1] !== 'surveys') return notFound();
+  if (parts.length === 2) {
+    const { rows } = await client.query(`SELECT id, name, service, wave, status, closes::text AS closes, version, definition
+      FROM cice.client_surveys() ORDER BY name, wave`);
+    return json(rows.map(clientSurveyOut));
+  }
+  const surveyId = parts[2];
+  if (parts.length !== 4 || parts[3] !== 'dashboard' || !UUID.test(surveyId)) return notFound();
+  const survey = (await client.query('SELECT id, version, definition FROM cice.client_surveys() WHERE id = $1', [surveyId])).rows[0];
+  if (!survey) return notFound();
+  const { cut, keys, refused } = readPlan(survey.definition, url);
+  if (refused) return refused;
+  const { rows } = await client.query('SELECT answers FROM cice.client_ratings($1, $2::text[]) AS answers', [surveyId, keys]);
+  await client.query(`INSERT INTO cice.audit(actor, action, survey_id, detail) VALUES ($1, 'client_view', $2, $3)`,
+    [member.id, surveyId, { cut, version: survey.version }]);
+  return json({ surveyId, version: survey.version,
+    ...summarise(survey.definition, rows.map(row => row.answers), cut, { complementary: true }) });
 }
