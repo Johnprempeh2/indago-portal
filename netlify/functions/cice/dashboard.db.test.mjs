@@ -1,5 +1,5 @@
 // Runs the CICE dashboard route against a real database with row-level security. Needs CICE_TEST_DATABASE_URL
-// pointing at a DISPOSABLE database with migrations 0001 to 0019 applied: it empties schema cice first. Skipped
+// pointing at a DISPOSABLE database with migrations 0001 to 0020 applied: it empties schema cice first. Skipped
 // without it. Run it on its own (not in parallel with the other CICE database tests).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -198,21 +198,99 @@ test('CICE dashboard against Postgres', { skip }, async t => {
     assert.equal((await reportRows()).length, before);
   });
 
-  await t.test('client viewers download their own client\'s report with complementary holds; others get 404', async () => {
+  const auditRows = async action => (await pool.query('SELECT a.actor, a.detail FROM cice.audit a WHERE a.action = $1 ORDER BY a.id',
+    [action])).rows;
+
+  await t.test('before sign-off, client viewers see report: null and get 409 for the file, with no audit row', async () => {
+    const before = (await reportRows()).length;
+    assert.equal((await call('viewer', 'GET', 'client/surveys')).body[0].report, null);
+    const refused = await call('viewer', 'GET', `client/surveys/${surveyId}/report?format=pdf`);
+    assert.deepEqual([refused.status, refused.body.code], [409, 'not_signed_off']);
+    assert.equal((await download('otherViewer', `client/surveys/${surveyId}/report?format=pdf`)).status, 404);
+    assert.equal((await reportRows()).length, before);
+    assert.deepEqual((await call('supervisor', 'GET', `surveys/${surveyId}/report/status`)).body, { signedOff: null, latestVersion: 1 });
+  });
+
+  await t.test('only admins and researchers sign off, only the newest version, and it is audited', async () => {
+    for (const who of ['supervisor', 'ama', 'viewer']) {
+      assert.equal((await call(who, 'POST', `surveys/${surveyId}/report/sign-off`, { version: 1 })).status, 403, who);
+    }
+    assert.equal((await call('otherSupervisor', 'GET', `surveys/${surveyId}/report/status`)).status, 404);
+    assert.equal((await call('researcher', 'POST', `surveys/${surveyId}/report/sign-off`, {})).status, 400);
+    const stale = await call('researcher', 'POST', `surveys/${surveyId}/report/sign-off`, { version: 2 });
+    assert.deepEqual([stale.status, stale.body.code, stale.body.latestVersion], [409, 'stale', 1]);
+    assert.equal((await auditRows('report_sign_off')).length, 0);
+
+    const signed = await call('researcher', 'POST', `surveys/${surveyId}/report/sign-off`, { version: 1 });
+    assert.equal(signed.status, 200);
+    assert.deepEqual({ ...signed.body.signedOff, at: typeof signed.body.signedOff.at },
+      { version: 1, by: 'Test researcher', at: 'string', base: 59 });
+    assert.deepEqual((await call('admin', 'GET', `surveys/${surveyId}/report/status`)).body, signed.body);
+    const supervised = (await call('supervisor', 'GET', `surveys/${surveyId}/report/status`)).body;
+    assert.deepEqual([supervised.signedOff.version, supervised.signedOff.by], [1, null]);
+    assert.deepEqual((await auditRows('report_sign_off')).map(row => [row.actor, row.detail]),
+      [[users.researcher.memberId, { version: 1, base: 59 }]]);
+    const changes = (await call('researcher', 'GET', `surveys/${surveyId}/changes`)).body;
+    assert.equal(changes[0].what, 'Signed off the report of version 1 (59 responses)');
+  });
+
+  await t.test('client viewers then download the signed report as signed, with complementary holds, audited', async () => {
+    const list = (await call('viewer', 'GET', 'client/surveys')).body;
+    assert.equal(list[0].report.version, 1);
+    assert.equal(typeof list[0].report.signedAt, 'string');
+    assert.equal(JSON.stringify(list).includes('Test researcher'), false);
+    // A response that arrives after sign-off is in the staff report but not in the signed one.
+    await add('complete', { branch: 1, sat: 5, rec: 10 });
     const before = (await reportRows()).length;
     const pdf = await download('viewer', `client/surveys/${surveyId}/report?format=pdf`);
     assert.equal(pdf.status, 200);
+    assert.equal(pdf.bytes.subarray(0, 5).toString(), '%PDF-');
     const pptx = await download('viewer', `client/surveys/${surveyId}/report?format=pptx`);
     assert.equal(pptx.status, 200);
-    // Branch A has 30 and Branch B 29: both are held for clients, so no branch score is in the file.
+    assert.equal(pptx.name, 'attachment; filename="branch-csat-wave-1-v1-report.pptx"');
+    // Branch A had 30 and Branch B 29 when signed: both are held for clients, so no branch score is in the file.
     const { unzipSync } = await import('./report.test-helpers.mjs');
     const chart = unzipSync(pptx.bytes)['ppt/charts/chart2.xml'].toString();
     assert.match(chart, /Branch A \(n=30\), held/);
     assert.doesNotMatch(chart, /<c:v>-?\d+<\/c:v>/);
+    const staff = unzipSync((await download('researcher', `surveys/${surveyId}/report?format=pptx`)).bytes)['ppt/charts/chart2.xml'].toString();
+    assert.match(staff, /Branch A \(n=31\)/);
     assert.equal((await download('otherViewer', `client/surveys/${surveyId}/report?format=pdf`)).status, 404);
     const rows = await reportRows();
-    assert.deepEqual(rows.slice(before).map(row => [row.actor, row.detail.format]),
-      [[users.viewer.memberId, 'pdf'], [users.viewer.memberId, 'pptx']]);
+    assert.deepEqual(rows.slice(before).map(row => [row.actor, row.detail]),
+      [[users.viewer.memberId, { format: 'pdf', version: 1 }], [users.viewer.memberId, { format: 'pptx', version: 1 }],
+        [users.researcher.memberId, { format: 'pptx', version: 1 }]]);
+  });
+
+  await t.test('in the database, viewers read no sign-off rows and see only their own client\'s signed reports', async () => {
+    const as = (who, work) => withCiceMember({ user: { id: users[who].id, email: users[who].email } }, work, pool);
+    const seen = await as('viewer', async client => ({
+      table: (await client.query('SELECT count(*)::int AS n FROM cice.report_sign_offs')).rows[0].n,
+      reports: (await client.query('SELECT survey_id FROM cice.client_reports()')).rows.map(row => row.survey_id),
+    }));
+    assert.deepEqual(seen, { table: 0, reports: [surveyId] });
+    assert.equal((await as('otherViewer', async client => (await client.query('SELECT * FROM cice.client_reports()')).rows.length)), 0);
+    assert.equal((await as('researcher', async client => (await client.query('SELECT * FROM cice.client_reports()')).rows.length)), 0);
+    const forged = await as('supervisor', client => client.query(`INSERT INTO cice.report_sign_offs(survey_id, version, model, signed_by)
+      VALUES ($1, 1, '{}', cice.me())`, [otherSurvey.id]));
+    assert.equal(forged.status, 403);
+  });
+
+  await t.test('withdrawing takes the report away from client viewers again, and is audited', async () => {
+    assert.equal((await call('supervisor', 'DELETE', `surveys/${surveyId}/report/sign-off`)).status, 403);
+    const withdrawn = await call('admin', 'DELETE', `surveys/${surveyId}/report/sign-off`);
+    assert.deepEqual([withdrawn.status, withdrawn.body.signedOff], [200, null]);
+    assert.equal((await call('admin', 'DELETE', `surveys/${surveyId}/report/sign-off`)).status, 404);
+    assert.equal((await call('viewer', 'GET', 'client/surveys')).body[0].report, null);
+    assert.equal((await call('viewer', 'GET', `client/surveys/${surveyId}/report?format=pdf`)).status, 409);
+    assert.deepEqual((await auditRows('report_withdraw')).map(row => [row.actor, row.detail]), [[users.admin.memberId, { version: 1 }]]);
+    const changes = (await call('researcher', 'GET', `surveys/${surveyId}/changes`)).body;
+    assert.equal(changes[0].what, 'Withdrew the sign-off of the report of version 1');
+    // Signed again, and a closed survey can still be signed off.
+    const survey = (await call('researcher', 'GET', `surveys/${surveyId}`)).body;
+    assert.equal((await call('researcher', 'PATCH', `surveys/${surveyId}`, { rowVersion: survey.rowVersion, status: 'closed' })).status, 200);
+    const again = await call('admin', 'POST', `surveys/${surveyId}/report/sign-off`, { version: 1 });
+    assert.deepEqual([again.status, again.body.signedOff.by, again.body.signedOff.base], [200, 'Test admin', 60]);
   });
 
   await t.test('the audit policy lets viewers and supervisors write report rows only for surveys they can see', async () => {
