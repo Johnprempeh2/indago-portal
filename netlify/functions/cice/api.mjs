@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { SCHEMA, validate } from '../../../src/cice/logic.mjs';
 
 // Routes under /api/cice for signed-in CICE members (contract "API shape" draft 3 on GRE-7883, section 6).
@@ -105,6 +105,9 @@ const CHANGE_TEXT = {
   settings: d => [d.target !== undefined && `Set the target to ${d.target ?? 'none'}`,
     d.closes !== undefined && `Set the closing date to ${d.closes ?? 'none'}`].filter(Boolean).join('; ') || 'Changed the settings',
   wave: d => `Started this wave from version ${d.fromVersion} of the previous wave`,
+  links: d => `Made ${d.count} ${d.kind === 'single_use' ? 'single-use' : 'open'} ${d.channel === 'qr' ? 'QR' : 'web'} link${d.count === 1 ? '' : 's'}: ${d.label}`,
+  link_on: d => `Switched on the link ${d.label}`,
+  link_off: d => `Switched off the link ${d.label}`,
   team: d => `Set the team: ${d.interviewers} interviewer${d.interviewers === 1 ? '' : 's'}, ${d.supervisors} supervisor${d.supervisors === 1 ? '' : 's'}`,
 };
 export const describeChange = (action, detail = {}) => (CHANGE_TEXT[action] || (() => action))(detail);
@@ -188,6 +191,8 @@ async function handleSurveys(request, client, member, parts, url) {
 
   if (!BUILD.includes(role)) return request.method === 'GET' ? notFound() : forbidden();
 
+  if (sub === 'links') return handleLinks(request, client, member, id, parts, url);
+
   if (parts.length === 2 && request.method === 'PATCH') {
     const body = await bodyOf(request);
     const keys = Object.keys(body).filter(key => key !== 'rowVersion');
@@ -267,6 +272,51 @@ async function handleSurveys(request, client, member, parts, url) {
     return json(surveyOut(await readSurvey(client, created.rows[0].id)), 201);
   }
 
+  return notFound();
+}
+
+const LINK_COLUMNS = `l.id, l.token, l.kind, l.channel, l.label, l.active, l.created_at,
+  (SELECT count(*)::int FROM cice.responses r WHERE r.link_id = l.id AND r.status <> 'partial') AS responses`;
+const linkOut = (row, url) => ({
+  id: row.id, token: row.token, url: `${url.origin}/s/${row.token}`, kind: row.kind, channel: row.channel,
+  label: row.label, active: row.active, responses: row.responses, createdAt: row.created_at,
+});
+// 24 random bytes: 32 URL-safe characters, too many to guess.
+const newLinkToken = () => randomBytes(24).toString('base64url');
+
+async function handleLinks(request, client, member, surveyId, parts, url) {
+  const linkId = parts[3];
+  if (parts.length === 3 && request.method === 'GET') {
+    if (!await readSurvey(client, surveyId)) return notFound();
+    const { rows } = await client.query(`SELECT ${LINK_COLUMNS} FROM cice.links l WHERE l.survey_id = $1 ORDER BY l.created_at, l.id`, [surveyId]);
+    return json(rows.map(row => linkOut(row, url)));
+  }
+  if (parts.length === 3 && request.method === 'POST') {
+    const body = await bodyOf(request);
+    const count = body.count ?? 1;
+    if (!['open', 'single_use'].includes(body.kind) || !['web', 'qr'].includes(body.channel) || !text(body.label, 200) ||
+        !Number.isSafeInteger(count) || count < 1 || count > 500 || (body.kind === 'open' && count !== 1)) {
+      return invalid('Give kind "open" or "single_use", channel "web" or "qr" and a label. Only single-use links take a count, up to 500.');
+    }
+    const { refused } = await lockSurvey(client, surveyId);
+    if (refused) return refused;
+    const { rows } = await client.query(`INSERT INTO cice.links(survey_id, token, kind, channel, label, created_by)
+      SELECT $1, token, $2, $3, $4, $5 FROM unnest($6::text[]) AS t(token) RETURNING id, token`,
+    [surveyId, body.kind, body.channel, body.label.trim(), member.id, Array.from({ length: count }, newLinkToken)]);
+    await audit(client, member, 'links', surveyId, { count, kind: body.kind, channel: body.channel, label: body.label.trim() });
+    return json(rows.map(row => ({ id: row.id, token: row.token, url: `${url.origin}/s/${row.token}` })), 201);
+  }
+  if (parts.length === 4 && request.method === 'PATCH') {
+    if (!UUID.test(linkId)) return notFound();
+    const body = await bodyOf(request);
+    if (Object.keys(body).length !== 1 || typeof body.active !== 'boolean') return invalid('Send active: true or false.');
+    const updated = await client.query('UPDATE cice.links SET active = $3 WHERE id = $1 AND survey_id = $2 RETURNING label',
+      [linkId, surveyId, body.active]);
+    if (!updated.rowCount) return notFound();
+    await audit(client, member, body.active ? 'link_on' : 'link_off', surveyId, { linkId, label: updated.rows[0].label });
+    const { rows } = await client.query(`SELECT ${LINK_COLUMNS} FROM cice.links l WHERE l.id = $1`, [linkId]);
+    return json(linkOut(rows[0], url));
+  }
   return notFound();
 }
 
