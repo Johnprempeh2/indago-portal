@@ -2,7 +2,7 @@
 // survey, then one row per group of the chosen cut (a branch, a region, a loop pass). The server holds any group or
 // score with fewer than 30 ratings and sends only its count, so a held score cannot be shown here by mistake.
 import React from 'react';
-import { MEASURES, heldCount, measuresOf, scoreView, unitText } from '../dashboard.mjs';
+import { MEASURES, heldCount, measuresOf, partnerHeld, scoreView, unitText } from '../dashboard.mjs';
 
 function Bar({ view, label, measure }) {
   if (!view || view.held) return <span className="cice-bar cice-bar--held" aria-hidden="true" />;
@@ -61,6 +61,7 @@ export function DashboardBody({ data, cutLabel }) {
       </table>
       <p className="cice-caption">
         {held ? `${held} ${held === 1 ? 'group is' : 'groups are'} held: fewer than ${data.minBase} ratings, so only the count is shown. ` : ''}
+        {partnerHeld(data) ? `A larger group is held too, so a held group's score cannot be worked out from the total. ` : ''}
         Scores count complete interviews only. {MEASURES.filter(m => data.measures[m.id]).map(m => `${m.short}: ${m.how.toLowerCase()}`).join('. ')}.
       </p>
     </section>}

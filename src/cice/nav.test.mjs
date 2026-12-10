@@ -85,3 +85,18 @@ test('the query string carries only the filters that are set', async () => {
   await api.surveys({ clientId: 'c 1', status: 'draft' });
   assert.deepEqual(urls, ['/api/cice/surveys', '/api/cice/surveys?clientId=c+1&status=draft']);
 });
+
+test('client viewers call the client routes, and get 409 not_signed_off until a report is signed', async () => {
+  const calls = [];
+  const api = makeCiceApi(makeFixtureFetch({ role: 'client_viewer', calls }));
+  const [wave3, wave2] = await api.clientSurveys();
+  assert.equal(wave3.report, null);
+  assert.deepEqual(wave2.report, { version: 1, signedAt: '2026-10-14T10:30:00Z' });
+  await api.clientDashboard(wave3.id, 'q1');
+  assert.equal(calls.at(-1).path, `client/surveys/${wave3.id}/dashboard`);
+  await assert.rejects(api.clientReport(wave3.id, 'pptx'), error => error.status === 409 && error.code === 'not_signed_off');
+  assert.ok((await api.clientReport(wave2.id, 'pptx')).blob);
+  await assert.rejects(api.surveys(), error => error.code === 'forbidden', 'no staff routes');
+  const staff = makeCiceApi(makeFixtureFetch({ role: 'researcher' }));
+  await assert.rejects(staff.clientSurveys(), error => error.status === 403);
+});

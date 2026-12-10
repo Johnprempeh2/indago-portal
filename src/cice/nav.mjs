@@ -21,7 +21,7 @@ const ITEMS = {
   tablet: { id: 'tablet', label: 'Field tablet', path: '/tablet', ready: true },
   members: { id: 'members', label: 'Members', path: '/members', ready: false },
   clients: { id: 'clients', label: 'Clients', path: '/clients', ready: false },
-  dashboard: { id: 'dashboard', label: 'Dashboard', path: '/dashboard', ready: false },
+  dashboard: { id: 'dashboard', label: 'Dashboard', path: '/dashboard', ready: true },
 };
 
 const BY_ROLE = {

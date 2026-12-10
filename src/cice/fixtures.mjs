@@ -223,6 +223,8 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
   // Respondents' responses by resume key: { linkId, status, version }.
   const respondents = new Map();
   const exports = new Map();
+  // Signed wave reports by survey id (GRE-8103): wave 2's is signed; wave 3 has none yet.
+  const reports = new Map([[SURVEYS[1].id, { version: 1, signedAt: '2026-10-14T10:30:00Z' }]]);
   const staff = ['admin', 'researcher', 'supervisor'].includes(role);
   const writer = ['admin', 'researcher'].includes(role);
   return async (url, init = {}) => {
@@ -238,6 +240,36 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
     if (method === 'GET' && path === 'me') return json(200, me);
     if (method === 'GET' && path === 'clients') {
       return json(200, role === 'client_viewer' ? CLIENTS.filter(c => c.id === me.memberships[0].clientId) : CLIENTS);
+    }
+    const viewing = path.match(/^client\/surveys(?:\/([^/]+)\/(dashboard|report))?$/);
+    if (viewing) {
+      if (role !== 'client_viewer') return fail(403, 'forbidden', 'Your role cannot do this.');
+      if (method !== 'GET') return fail(404, 'not_found', 'This was not found.');
+      const mine = surveys.filter(s => s.clientId === me.memberships[0].clientId && stored.get(s.id).versions.length);
+      const [, id, part] = viewing;
+      if (!id) {
+        return json(200, mine.map(s => {
+          const newest = stored.get(s.id).versions.at(-1);
+          return { id: s.id, name: s.name, service: s.service, wave: s.wave, status: s.status, closes: s.closes, version: newest.number,
+            cuts: reportingOf(newest.definition).cuts, report: reports.get(s.id) ? { ...reports.get(s.id) } : null };
+        }));
+      }
+      const survey = mine.find(s => s.id === id);
+      if (!survey) return fail(404, 'not_found', 'This was not found.');
+      const newest = stored.get(survey.id).versions.at(-1);
+      if (part === 'report') {
+        const signed = reports.get(survey.id);
+        if (!signed) return fail(409, 'not_signed_off', 'The wave report is not signed off yet.');
+        const format = searchParams.get('format') === 'pdf' ? 'pdf' : 'pptx';
+        const slug = survey.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        const text = `Preview only: invented data. On the portal this is the signed ${format === 'pdf' ? 'PDF' : 'PowerPoint'} report, version ${signed.version}.\r\n`;
+        return { ok: true, status: 200, headers: new Headers({ 'Content-Disposition': `attachment; filename="${slug}-report-v${signed.version}-preview-note.txt"` }),
+          blob: async () => new Blob([text], { type: 'text/plain' }), json: async () => ({}) };
+      }
+      const cut = searchParams.get('cut') || null;
+      if (cut !== null && !reportingOf(newest.definition).cuts.some(item => item.id === cut)) return fail(400, 'invalid_request', 'This survey cannot be cut by that. Use one of the cuts the dashboard lists.');
+      return json(200, { surveyId: survey.id, version: newest.number,
+        ...summarise(newest.definition, fixtureRatings(survey, newest.definition), cut, { complementary: true }) });
     }
     const open = path.match(/^public\/([^/]+)(?:\/(start|save))?$/);
     if (open) {

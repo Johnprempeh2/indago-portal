@@ -3,22 +3,13 @@
 // which survey, and records every export and download in the audit log.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FORMATS, checkExport, exportRequest, exportableSurveys, fileNameOf, keepExports, keptExports, pollDelay, versionText } from '../exports.mjs';
-import { PageHeader, messageFor } from './parts.jsx';
+import { PageHeader, messageFor, saveBlob } from './parts.jsx';
 
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
 const timeText = value => (value ? new Date(value).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 
-function save(name, blob) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.append(a);
-  a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-}
-
 // `delayFor` and `saveFile` are only swapped by the tests.
-export default function Exports({ api, storage = globalThis.sessionStorage, delayFor = pollDelay, saveFile = save }) {
+export default function Exports({ api, storage = globalThis.sessionStorage, delayFor = pollDelay, saveFile = saveBlob }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   // Each export: what the server last said, plus `seenAt` (when this screen started waiting for it).

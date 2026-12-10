@@ -130,9 +130,9 @@ test('an interviewer and a client viewer land on their own screens, never the su
   interviewer.unmount();
 
   const { el, warnings, unmount } = start('/portal/indago/surveys', { role: 'client_viewer' });
-  await until(() => el.querySelector('.cice-notice'), 'client viewer landing');
+  await until(() => el.querySelector('.cice-client .cice-score'), 'client viewer landing on the dashboard');
   assert.deepEqual(navLabels(el), ['Dashboard']);
-  assert.equal(el.querySelector('.cice-notice h1').textContent, 'Dashboard');
+  assert.equal(el.querySelector('.cice-notice'), null);
   assert.equal(el.querySelector('.cice-wave'), null);
   assert.deepEqual(warnings(), []);
   unmount();
