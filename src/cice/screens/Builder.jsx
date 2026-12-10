@@ -1,7 +1,7 @@
-// The survey builder: edit the draft's questions and consent, save it, and launch and lock a version.
-// Problems come from the shared engine's `validate`, the same check the server runs at launch, so the
-// builder shows exactly what launch would refuse. Rules, quotas and loops are kept as they are; their
-// editor arrives with test mode. Supervisors, closed surveys and locked versions open read-only.
+// The survey builder: edit the draft's questions, consent, rules, quotas and loops, try it in test mode, save it,
+// and launch and lock a version. Problems come from the shared engine's `validate`, the same check the server runs
+// at launch, so the builder shows exactly what launch would refuse. Test mode runs the same engine as the tablet.
+// Supervisors, closed surveys and locked versions open read-only, and can still be tested.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { validate } from '../logic.mjs';
 import { can } from '../nav.mjs';
@@ -10,8 +10,11 @@ import {
   moveQuestion, nextCode, nextRowId, placeProblems, removeQuestion, sameDefinition, updateQuestion,
 } from '../builder.mjs';
 import { Link, PageHeader, StatusChip, formatDate, messageFor } from './parts.jsx';
+import LogicEditor from './LogicEditor.jsx';
+import TestMode from './TestMode.jsx';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const TABS = [['questions', 'Questions'], ['logic', 'Logic'], ['test', 'Test']];
 const numberOrNull = value => (value === '' ? null : Number(value));
 
 export default function Builder({ api, me, id, go, base }) {
@@ -28,6 +31,7 @@ export default function Builder({ api, me, id, go, base }) {
   const [notice, setNotice] = useState(null);
   const [confirming, setConfirming] = useState(false);
   const [addType, setAddType] = useState('single');
+  const [tab, setTab] = useState('questions');
 
   const load = useCallback(async () => {
     setError(null);
@@ -78,6 +82,9 @@ export default function Builder({ api, me, id, go, base }) {
   const warnings = problems.length - errors;
   const nextVersion = (survey.currentVersion ?? 0) + 1;
   const unchanged = sameDefinition(def, locked);
+  const errorCount = list => list.filter(p => p.severity === 'error').length;
+  const questionErrors = errorCount([...[...placed.byQuestion.values()].flat(), ...placed.consent, ...placed.other]);
+  const logicErrors = errorCount([...placed.byItem.values()].flat());
 
   const edit = next => { setDef(next); setDirty(true); setNotice(null); setConfirming(false); };
 
@@ -119,6 +126,20 @@ export default function Builder({ api, me, id, go, base }) {
       setError(e); setConfirming(false);
     } finally { setBusy(null); }
   }
+
+  // Every problem, each linked to the tab (and question) where it is fixed.
+  const allProblems = onDraft && problems.length > 0 && <section className="cice-panel" aria-labelledby={`all-problems-${tab}`}>
+    <h2 id={`all-problems-${tab}`} className="cice-panel__title">All problems</h2>
+    <ul className="cice-problem-list">{problems.map((p, i) => {
+      const at = /^questions\[(\d+)\]/.exec(p.path);
+      const logic = /^(rules|quotas|loops)\[/.test(p.path);
+      const open = at ? () => { setTab('questions'); setSelected(Number(at[1])); } : logic && tab !== 'logic' ? () => setTab('logic') : null;
+      return <li key={i} className={p.severity === 'error' ? 'cice-problem' : 'cice-warning'}>
+        {open ? <button type="button" className="cice-linkish" onClick={open}>{p.message}</button> : p.message}
+        {p.severity !== 'error' && <span className="cice-muted"> (warning)</span>}
+      </li>;
+    })}</ul>
+  </section>;
 
   function add() {
     const result = addQuestion(def, addType, questions.length ? index : null);
@@ -176,7 +197,17 @@ export default function Builder({ api, me, id, go, base }) {
       {error.code === 'stale' && <button type="button" className="cice-btn cice-btn--sm cice-btn--quiet" onClick={() => load().catch(setError)}>Reload the survey (your unsaved changes are lost)</button>}
     </div>}
 
-    <div className="cice-builder">
+    <div className="cice-tabs" role="tablist" aria-label="Builder">
+      {TABS.map(([value, label]) => {
+        const count = value === 'questions' ? questionErrors : value === 'logic' ? logicErrors : 0;
+        return <button key={value} type="button" role="tab" id={`tab-${value}`} aria-controls={`panel-${value}`} aria-selected={tab === value}
+          className="cice-tab" onClick={() => setTab(value)}>
+          {label}{count > 0 && <span className="cice-badge" aria-label={plural(count, 'problem')}>{count}</span>}
+        </button>;
+      })}
+    </div>
+
+    {tab === 'questions' && <div className="cice-builder" role="tabpanel" id="panel-questions" aria-labelledby="tab-questions">
       <nav className="cice-panel cice-outline" aria-label="Questions">
         <h2 className="cice-panel__title">Questions <span className="cice-muted">{questions.length}</span></h2>
         {questions.length
@@ -227,27 +258,22 @@ export default function Builder({ api, me, id, go, base }) {
           <Problems list={placed.consent} />
         </section>
 
-        <section className="cice-panel" aria-labelledby="logic-title">
-          <h2 id="logic-title" className="cice-panel__title">Logic</h2>
-          <p className="cice-muted">{plural(shown?.rules?.length || 0, 'rule')}, {plural(shown?.quotas?.length || 0, 'quota')} and {plural(shown?.loops?.length || 0, 'loop')}.
-            They are kept as they are when you save. You edit them, and try the survey out, in test mode in the next update.</p>
-          <Problems list={placed.other} />
-        </section>
+        <Problems list={placed.other} />
 
-        {onDraft && problems.length > 0 && <section className="cice-panel" aria-labelledby="all-problems">
-          <h2 id="all-problems" className="cice-panel__title">All problems</h2>
-          <ul className="cice-problem-list">{problems.map((p, i) => {
-            const at = /^questions\[(\d+)\]/.exec(p.path);
-            return <li key={i} className={p.severity === 'error' ? 'cice-problem' : 'cice-warning'}>
-              {at ? <button type="button" className="cice-linkish" onClick={() => setSelected(Number(at[1]))}>{p.message}</button> : p.message}
-              {p.severity !== 'error' && <span className="cice-muted"> (warning)</span>}
-            </li>;
-          })}</ul>
-        </section>}
+        {allProblems}
 
         {survey.versions?.length > 0 && <p className="cice-caption">Newest locked version: {survey.currentVersion}, {formatDate(survey.versions.at(-1).lockedAt)}.</p>}
       </div>
-    </div>
+    </div>}
+
+    {tab === 'logic' && <div className="cice-logic-tab" role="tabpanel" id="panel-logic" aria-labelledby="tab-logic">
+      <LogicEditor def={shown} readOnly={readOnly} placed={placed} quotaCounts={survey.quotaCounts} onChange={edit} />
+      {allProblems}
+    </div>}
+
+    {tab === 'test' && <div role="tabpanel" id="panel-test" aria-labelledby="tab-test">
+      <TestMode key={view} def={shown} quotaCounts={survey.quotaCounts} errors={onDraft ? errors : 0} unsaved={onDraft && dirty} />
+    </div>}
   </>;
 }
 

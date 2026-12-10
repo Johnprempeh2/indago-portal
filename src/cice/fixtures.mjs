@@ -58,6 +58,16 @@ const BRANCH_V2 = {
     ...BRANCH_V1.questions.slice(2),
   ],
 };
+// Wave 3's draft after v2: q8 is asked once for each reason picked at q2 (loop L1).
+const BRANCH_DRAFT = {
+  ...BRANCH_V2,
+  questions: [
+    ...BRANCH_V2.questions.slice(0, 3),
+    { id: 'q8', type: 'scale', text: 'How well did we handle this part of your visit: {{loop}}?', required: true },
+    ...BRANCH_V2.questions.slice(3),
+  ],
+  loops: [{ id: 'L1', label: 'Each reason for the visit', over: 'q2', questions: ['q8'] }],
+};
 const CLAIMS_V1 = {
   schema: 1,
   consent: { text: 'We are asking about your recent claim. Your answers are confidential. Do you agree to take part?', gps: false },
@@ -87,8 +97,10 @@ const lockedOn = (number, owner, definition) => ({
   number, hash: `demo${number}`.padEnd(12, '0'), lockedAt: `2026-11-${String(3 + number * 7).padStart(2, '0')}T09:00:00Z`, lockedBy: owner, definition,
 });
 // Draft and locked versions per survey id, in the order SURVEYS lists them.
+// Interviews counted towards each quota so far: wave 3's Harbour Road quota is full.
+const QUOTA_COUNTS = { [SURVEYS[0].id]: { Q1: 200 } };
 const DEFINITIONS = [
-  { draft: BRANCH_V2, versions: [BRANCH_V1, BRANCH_V2] },
+  { draft: BRANCH_DRAFT, versions: [BRANCH_V1, BRANCH_V2] },
   { draft: BRANCH_V1, versions: [BRANCH_V1] },
   { draft: ONBOARDING_DRAFT, versions: [] },
   { draft: CLAIMS_V1, versions: [CLAIMS_V1] },
@@ -120,7 +132,7 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
   }]));
   const detail = survey => {
     const { draft, versions } = stored.get(survey.id);
-    return { ...survey, draft: { definition: copy(draft) }, versions: versions.map(({ definition, ...meta }) => meta), quotaCounts: {} };
+    return { ...survey, draft: { definition: copy(draft) }, versions: versions.map(({ definition, ...meta }) => meta), quotaCounts: { ...QUOTA_COUNTS[survey.id] } };
   };
   const staff = ['admin', 'researcher', 'supervisor'].includes(role);
   const writer = ['admin', 'researcher'].includes(role);

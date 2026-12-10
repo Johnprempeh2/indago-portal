@@ -246,7 +246,7 @@ test('the builder shows the engine problems, saves the draft and launches versio
   unmount();
 });
 
-test('the builder adds, moves and removes questions, and keeps rules it does not edit', async () => {
+test('the builder adds, moves and removes questions', async () => {
   const calls = [];
   const { el, warnings, unmount } = start(`/portal/indago/surveys/${DRAFT}/build`, { role: 'admin', calls });
   await until(() => el.querySelector('.cice-outline__item'), 'the builder');
@@ -264,7 +264,6 @@ test('the builder adds, moves and removes questions, and keeps rules it does not
   click(button(el, 'Remove question'));
   await until(() => outline(el).length === 3, 'the removal');
   assert.deepEqual(outline(el), ['q1', 'q2', 'q3']);
-  assert.match(el.querySelector('#logic-title').parentElement.textContent, /0 rules, 0 quotas and 0 loops/);
   assert.deepEqual(warnings(), []);
   unmount();
 });
@@ -272,9 +271,8 @@ test('the builder adds, moves and removes questions, and keeps rules it does not
 test('a launched survey keeps its locked questions and codes, and shows old versions read-only', async () => {
   const { el, warnings, unmount } = start(`/portal/indago/surveys/${LIVE}/build`, { role: 'researcher' });
   await until(() => el.querySelector('.cice-outline__item'), 'the builder');
-  assert.deepEqual(outline(el), ['q1', 'q2', 'q7', 'q3', 'q4', 'q5', 'q6']);
-  assert.match(toolbar(el), /Same as version 2/);
-  assert.equal(button(el, 'Launch and lock').disabled, true);
+  assert.deepEqual(outline(el), ['q1', 'q2', 'q7', 'q8', 'q3', 'q4', 'q5', 'q6']);
+  assert.match(toolbar(el), /Ready to launch/, 'the draft adds q8 and its loop to version 2');
   assert.match(el.querySelector('.cice-editor').textContent, /In a launched version/);
   assert.equal(button(el, 'Remove question').disabled, true);
   assert.equal(el.querySelector('[aria-label="Choice 1 code"]').readOnly, true);
@@ -286,7 +284,12 @@ test('a launched survey keeps its locked questions and codes, and shows old vers
   assert.equal(el.querySelector('[aria-label="Remove choice 4"]').disabled, false);
   assert.equal(el.querySelector('[aria-label="Remove choice 1"]').disabled, true, 'a launched code is hidden, not removed');
   assert.match(toolbar(el), /1 problem to fix/, 'the new choice needs a label');
-  assert.match(el.querySelector('#logic-title').parentElement.textContent, /1 rule, 1 quota and 0 loops/);
+  assert.match(button(el, /^Questions/).textContent, /1$/, 'the Questions tab counts it');
+  click(button(el, /^Logic/));
+  await until(() => el.querySelector('#rules-title'), 'the Logic tab');
+  assert.deepEqual([...el.querySelectorAll('.cice-logic__title')].map(h => h.textContent),
+    ['R1: show q6 only when', 'Q1: Harbour Road', 'L1: Each reason for the visit']);
+  assert.match(el.querySelector('#panel-logic').textContent, /Counted so far: 200, full/);
   unmount();
 
   const second = start(`/portal/indago/surveys/${LIVE}/build`, { role: 'researcher' });
@@ -297,6 +300,10 @@ test('a launched survey keeps its locked questions and codes, and shows old vers
   assert.deepEqual(outline(second.el), ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']);
   assert.equal(second.el.querySelector('.cice-toolbar'), null);
   assert.equal(second.el.querySelector('.cice-editor fieldset').disabled, true);
+  click(button(second.el, /^Logic/));
+  await until(() => second.el.querySelector('.cice-logic'), 'version 1 logic');
+  assert.ok([...second.el.querySelectorAll('.cice-logic fieldset')].every(f => f.disabled), 'locked logic is read-only');
+  assert.equal(button(second.el, 'Add a rule'), undefined);
   assert.deepEqual([...warnings(), ...second.warnings()], []);
   second.unmount();
 });
@@ -343,6 +350,109 @@ test('supervisors read the questions; closed surveys cannot change but start the
   assert.deepEqual(calls.find(c => c.path.endsWith('/waves')).body, { name: 'Branch experience, wave 3 (copy)', wave: 'Wave 3', fromVersion: 1, target: 600 });
   assert.deepEqual(outline(el), ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']);
   assert.match(toolbar(el), /Ready to launch/);
+  assert.deepEqual(warnings(), []);
+  unmount();
+});
+
+const tick = node => node.click();
+const why = el => [...el.querySelectorAll('.cice-why__item')].map(li => `${li.querySelector('.cice-why__id').textContent} ${li.querySelector('.cice-why__text').textContent}`);
+
+test('the Logic tab adds rules and quotas with the engine checks, and saves them', async () => {
+  const calls = [];
+  const { el, warnings, unmount } = start(`/portal/indago/surveys/${DRAFT}/build`, { role: 'researcher', calls });
+  await until(() => el.querySelector('.cice-outline__item'), 'the builder');
+  click(button(el, /^Logic/));
+  await until(() => el.querySelector('#rules-title'), 'the Logic tab');
+  assert.equal(button(el, 'Add a loop').disabled, true, 'a loop needs a multiple choice question');
+  click(button(el, 'Add a rule'));
+  await until(() => el.querySelector('.cice-logic'), 'the new rule');
+  assert.equal(el.querySelector('.cice-logic__title').textContent, 'R1: show q2 only when');
+  assert.equal(el.querySelector('.cice-logic .cice-badge'), null, 'a new display rule starts valid');
+  const test = el.querySelector('[aria-label="R1 condition 1: test"]');
+  setValue(test, 'any_of');
+  await until(() => el.querySelector('[aria-label="R1 condition 1: values"]'), 'the choice picks');
+  assert.equal(el.querySelectorAll('[aria-label="R1 condition 1: values"] input:checked').length, 1);
+  click(button(el, 'Add another condition'));
+  await until(() => el.querySelector('[aria-label="R1 condition 2"]'), 'a second condition');
+  setValue(el.querySelector('.cice-condition__lead select'), 'any');
+
+  click(button(el, 'Add a quota'));
+  await until(() => el.querySelectorAll('.cice-logic').length === 2, 'the new quota');
+  const quota = el.querySelectorAll('.cice-logic')[1];
+  assert.match(quota.textContent, /Q1 needs a label/);
+  assert.match(quota.textContent, /Q1 needs a target of 1 or more/);
+  assert.match(button(el, /^Logic/).textContent, /2$/);
+  const [label, target] = [...quota.querySelectorAll('.cice-field input')].slice(1);
+  setValue(label, 'Heard from a friend');
+  setValue(target, '120');
+  await until(() => !el.querySelectorAll('.cice-logic')[1].querySelector('.cice-badge'), 'the quota fixed');
+
+  click(button(el, /^Questions/));
+  await until(() => el.querySelector('.cice-outline__item'), 'back on Questions');
+  click(button(el, 'Save draft'));
+  await until(() => el.querySelector('.cice-success'), 'the saved notice');
+  const { definition } = calls.find(c => c.method === 'PUT').body;
+  assert.deepEqual(definition.rules, [{ id: 'R1', kind: 'display', target: 'q2',
+    when: { any: [{ question: 'q1', op: 'any_of', value: [1] }, { question: 'q1', op: 'is', value: 1 }] } }]);
+  assert.deepEqual(definition.quotas, [{ id: 'Q1', label: 'Heard from a friend', onFull: 'end', target: 120, when: { question: 'q1', op: 'is', value: 1 } }]);
+  assert.deepEqual(warnings(), []);
+  unmount();
+});
+
+test('test mode runs the draft through its loop, explains the path and checks the answers', async () => {
+  const { el, warnings, unmount } = start(`/portal/indago/surveys/${LIVE}/build`, { role: 'supervisor' });
+  await until(() => el.querySelector('.cice-outline__item'), 'the builder');
+  click(button(el, /^Test/));
+  await until(() => el.querySelector('.cice-respondent'), 'the Test tab');
+  assert.match(el.querySelector('.cice-respondent').textContent, /We are asking about your visit to the branch today/);
+  click(button(el, 'Agree and start the test'));
+  await until(() => el.querySelector('.cice-option'), 'q1');
+  const question = () => el.querySelector('.cice-respondent__question').textContent;
+  const pick = text => tick([...el.querySelectorAll('.cice-option, .cice-point')].find(o => o.textContent === text).querySelector('input'));
+  const next = async (what) => { click(button(el, 'Next')); await until(() => question() !== what, `past ${what}`); };
+  assert.equal(question(), 'Which branch did you visit today?');
+  click(button(el, 'Next'));
+  await until(() => el.querySelector('.cice-respondent__issue'), 'the required message');
+  assert.equal(el.querySelector('.cice-respondent__issue').textContent, 'This question needs an answer.');
+  pick('Market Square');
+  await next('Which branch did you visit today?');
+  pick('Cash or deposit'); pick('Loan enquiry');
+  await next('What did you come in for?');
+  assert.deepEqual([...el.querySelectorAll('.cice-option')].map(o => o.textContent), ['Cash or deposit', 'Loan enquiry'], 'q7 carries forward q2');
+  pick('Loan enquiry');
+  await next('Which of these were you able to finish today?');
+  assert.equal(question(), 'How well did we handle this part of your visit: Cash or deposit?');
+  assert.ok(why(el).includes('q8Cash or deposit On screen now'));
+  pick('4');
+  await next('How well did we handle this part of your visit: Cash or deposit?');
+  assert.equal(question(), 'How well did we handle this part of your visit: Loan enquiry?');
+  pick('2');
+  await next('How well did we handle this part of your visit: Loan enquiry?');
+  pick('5');
+  await next('How satisfied are you with your visit today?');
+  for (const row of el.querySelectorAll('.cice-grid-answer__row')) tick(row.querySelectorAll('input')[3]);
+  await next('How would you rate the branch on each of these?');
+  pick('9');
+  click(button(el, 'Next'));
+  await until(() => el.querySelector('.cice-success'), 'the end');
+  assert.match(el.querySelector('.cice-respondent').textContent, /Complete/);
+  assert.equal(el.querySelector('.cice-success').textContent, "The server's check accepts these answers.");
+  assert.ok(why(el).includes('q6 Hidden by R1: shown only when q5 is at most 6'));
+  assert.ok(why(el).includes('q8Loan enquiry Repeated for Loan enquiry (L1)Answer: 2'));
+
+  click(button(el, 'Start again'));
+  await until(() => button(el, 'Agree and start the test'), 'the consent screen');
+  click(button(el, 'Agree and start the test'));
+  await until(() => el.querySelector('.cice-option'), 'q1 again');
+  pick('Harbour Road');
+  click(button(el, 'Next'));
+  await until(() => /Over quota/.test(el.querySelector('.cice-respondent').textContent), 'the full quota');
+  assert.ok(why(el).includes('q2 Over quota Q1 (200 of 200)'));
+  click(button(el, 'Back'));
+  await until(() => el.querySelector('.cice-option input:checked'), 'back on q1 with its answer');
+  setValue(el.querySelector('.cice-quota input'), '150');
+  await until(() => /Before we start/.test(el.querySelector('.cice-respondent').textContent), 'the test starts again');
+  assert.equal(el.querySelector('.cice-quota .cice-chip').textContent, 'Open');
   assert.deepEqual(warnings(), []);
   unmount();
 });
