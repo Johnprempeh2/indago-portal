@@ -53,5 +53,8 @@ export function makeCiceApi(fetcher = (...args) => fetch(...args)) {
       ...(target ? { target: Number(target) } : {}),
       ...(closes ? { closes } : {}),
     }),
+    // Field tablet (interviewers only).
+    assignments: () => call('GET', 'field/assignments'),
+    sync: ({ deviceId, pendingCount, interviews }) => call('POST', 'field/sync', { deviceId, pendingCount, interviews }),
   };
 }

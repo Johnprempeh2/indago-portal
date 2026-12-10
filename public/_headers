@@ -3,3 +3,7 @@
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
   X-Content-Type-Options: nosniff
+/cice-sw.js
+  Cache-Control: no-cache
+/cice/tablet.webmanifest
+  Content-Type: application/manifest+json
