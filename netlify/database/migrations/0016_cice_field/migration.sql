@@ -42,8 +42,9 @@ CREATE FUNCTION cice.supervises_member(member uuid) RETURNS boolean LANGUAGE sql
     WHERE mine.member_id = cice.me() AND mine.role = 'supervisor' AND theirs.member_id = member)
 $$;
 
--- Complete responses from every channel, by quota id, for a survey the caller may read. Interviewers see only
--- their own responses, so this counts for them; it gives nothing for a survey they are not on.
+-- Complete responses from every channel, by quota id, for a survey the caller builds or is on the team of. It runs
+-- as its owner, so interviewers get the full counts (their tablets stop full quotas with them), not only their own
+-- responses. It gives nothing for a survey they are not on.
 CREATE FUNCTION cice.quota_counts(survey uuid) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   SELECT coalesce(jsonb_object_agg(quota, n), '{}'::jsonb) FROM (
     SELECT q.quota, count(*)::int AS n FROM cice.responses r, unnest(r.quotas) AS q(quota)

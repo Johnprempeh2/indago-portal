@@ -1,6 +1,8 @@
+import { getStore } from '@netlify/blobs';
 import { db } from './lib/db.mjs';
 import { auth } from './lib/auth.mjs';
 import { fail, handleCice } from './cice/api.mjs';
+import { EXPORT_STORE } from './cice/exports.mjs';
 import { LIMITS, TOKEN, callerKey, handlePublic } from './cice/public.mjs';
 
 // CICE survey platform: its own members, schema and role (contract draft 3, section 1). Not dispatched from indago.mjs,
@@ -44,6 +46,19 @@ async function sendInvite(email, headers) {
     return true;
   } catch (error) {
     console.error('CICE invite email failed', error.name);
+    return false;
+  }
+}
+
+// Starts the background build of an export as the member who asked: their session cookie goes with the call, only to
+// this same site, and the background function checks it again.
+async function startExport(exportId, request) {
+  try {
+    const url = new URL(`/.netlify/functions/cice-export-background?id=${exportId}`, new URL(request.url).origin);
+    const response = await fetch(url, { method: 'POST', headers: { cookie: request.headers.get('cookie') ?? '' } });
+    return response.ok;
+  } catch (error) {
+    console.error('CICE export did not start', error.name);
     return false;
   }
 }
@@ -96,7 +111,11 @@ export default async function handler(request, context) {
   }
   const session = await auth.api.getSession({ headers: request.headers });
   return withCiceMember(session, (client, member) =>
-    handleCice(request, client, member, route, { sendInvite: email => sendInvite(email, request.headers) }));
+    handleCice(request, client, member, route, {
+      sendInvite: email => sendInvite(email, request.headers),
+      startExport: exportId => startExport(exportId, request),
+      exportStore: () => getStore({ name: EXPORT_STORE, consistency: 'strong' }),
+    }));
 }
 
 export const config = { path: '/api/cice/*' };

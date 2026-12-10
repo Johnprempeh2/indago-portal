@@ -42,7 +42,7 @@ jobs:
             psql -v ON_ERROR_STOP=1 -f "$migration" > /dev/null
           done
           psql -v ON_ERROR_STOP=1 -f netlify/database/tests/client-interviews.sql
-      - name: Check CICE routes, public links, field sync and row-level security
+      - name: Check CICE routes, public links, field sync, exports and row-level security
         env:
           CICE_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-        run: node --test --test-concurrency=1 netlify/functions/cice/api.db.test.mjs netlify/functions/cice/public.db.test.mjs netlify/functions/cice/field.db.test.mjs
+        run: node --test --test-concurrency=1 netlify/functions/cice/api.db.test.mjs netlify/functions/cice/public.db.test.mjs netlify/functions/cice/field.db.test.mjs netlify/functions/cice/exports.db.test.mjs
