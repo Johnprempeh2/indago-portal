@@ -1,5 +1,5 @@
 // Runs the CICE export routes and the background build against a real database with row-level security. Needs
-// CICE_TEST_DATABASE_URL pointing at a DISPOSABLE database with migrations 0001 to 0017 applied: it empties schema
+// CICE_TEST_DATABASE_URL pointing at a DISPOSABLE database with migrations 0001 to 0021 applied: it empties schema
 // cice first. Skipped without it. Run it on its own (not in parallel with the other CICE database tests).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ process.env.DATABASE_URL ||= 'postgres://test:test@localhost:5432/test';
 const { withCiceMember, withPublicLink } = await import('../cice.mjs');
 const { handleCice } = await import('./api.mjs');
 const { handlePublic } = await import('./public.mjs');
-const { buildExport } = await import('./exports.mjs');
+const { buildExport, expireExports } = await import('./exports.mjs');
 
 let pool;
 const users = {};
@@ -23,6 +23,7 @@ const files = new Map();
 const store = {
   async set(key, bytes) { files.set(key, Buffer.from(bytes)); },
   async get(key) { return files.has(key) ? new Blob([files.get(key)]).stream() : null; },
+  async delete(key) { files.delete(key); },
 };
 const deps = { startExport: async id => { started.push(id); return startWorks; }, exportStore: () => store };
 
@@ -175,5 +176,61 @@ test('CICE exports against Postgres', { skip }, async t => {
     await assert.rejects(pool.query(`UPDATE cice.exports SET status = 'failed', error = 'x', finished_at = now() WHERE id = $1`, [csvExport]),
       /finished exports cannot change/);
     await assert.rejects(pool.query('DELETE FROM cice.exports WHERE id = $1', [csvExport]), /exports cannot be deleted/);
+  });
+
+  await t.test('files are deleted after 30 days: the row stays, the download says expired, and the job is safe to run twice', async () => {
+    const make = async () => {
+      const id = (await call('researcher', 'POST', `surveys/${surveyId}/exports`, { format: 'csv' })).body.exportId;
+      assert.equal(await build('researcher', id), 'ready');
+      return id;
+    };
+    const [old, recent] = [await make(), await make()];
+    // Test setup only: backdate the two files past the guard, as if they were built 31 and 29 days ago.
+    await pool.query('ALTER TABLE cice.exports DISABLE TRIGGER guard_export_update');
+    await pool.query(`UPDATE cice.exports SET finished_at = now() - interval '31 days' WHERE id = $1`, [old]);
+    await pool.query(`UPDATE cice.exports SET finished_at = now() - interval '29 days' WHERE id = $1`, [recent]);
+    await pool.query('ALTER TABLE cice.exports ENABLE TRIGGER guard_export_update');
+    const keyOf = async id => (await pool.query('SELECT blob_key FROM cice.exports WHERE id = $1', [id])).rows[0].blob_key;
+    const [oldKey, recentKey] = [await keyOf(old), await keyOf(recent)];
+    assert.ok(files.has(oldKey) && files.has(recentKey));
+
+    const first = await expireExports(pool, store);
+    assert.equal(first.failed, 0);
+    assert.ok(first.expired >= 1);
+    assert.equal(files.has(oldKey), false, 'the 31-day-old file is deleted');
+    assert.equal(files.has(recentKey), true, 'the 29-day-old file stays');
+    const rowOf = async id => (await pool.query('SELECT status, blob_key, file_name, rows, expired_at FROM cice.exports WHERE id = $1', [id])).rows[0];
+    const oldRow = await rowOf(old);
+    assert.equal(oldRow.status, 'ready', 'the row stays as the record of the export');
+    assert.ok(oldRow.expired_at);
+    assert.equal((await rowOf(recent)).expired_at, null);
+
+    const download = await call('researcher', 'GET', `exports/${old}/file`);
+    assert.deepEqual([download.status, download.body.code], [410, 'expired']);
+    assert.match(download.body.error, /deleted after 30 days\. Run the export again\./);
+    const status = (await call('researcher', 'GET', `exports/${old}`)).body;
+    assert.equal(status.status, 'expired');
+    assert.ok(status.expiresAt);
+    assert.equal((await raw('researcher', 'GET', `exports/${recent}/file`)).status, 200, 'the 29-day-old file still downloads');
+    assert.equal((await call('researcher', 'GET', `exports/${recent}`)).body.status, 'ready');
+
+    assert.deepEqual(await expireExports(pool, store), { expired: 0, failed: 0 }, 'a second run changes nothing');
+    assert.deepEqual((await rowOf(old)).expired_at, oldRow.expired_at, 'the first expiry time is kept');
+    assert.equal(files.has(recentKey), true);
+  });
+
+  await t.test('the guard lets a ready export be marked expired once, and nothing else', async () => {
+    const id = (await pool.query(`SELECT id FROM cice.exports WHERE status = 'ready' AND expired_at IS NULL LIMIT 1`)).rows[0].id;
+    await assert.rejects(pool.query(`UPDATE cice.exports SET expired_at = now(), rows = 0 WHERE id = $1`, [id]), /finished exports cannot change/);
+    await pool.query('UPDATE cice.exports SET expired_at = now() WHERE id = $1', [id]);
+    await assert.rejects(pool.query(`UPDATE cice.exports SET expired_at = now() + interval '1 day' WHERE id = $1`, [id]),
+      /finished exports cannot change/, 'only once');
+    await assert.rejects(pool.query(`UPDATE cice.exports SET expired_at = NULL WHERE id = $1`, [id]), /finished exports cannot change/);
+    const failed = (await pool.query(`SELECT id FROM cice.exports WHERE status = 'failed' LIMIT 1`)).rows[0];
+    if (failed) await assert.rejects(pool.query('UPDATE cice.exports SET expired_at = now() WHERE id = $1', [failed.id]), /finished exports cannot change/);
+    // Members never set it: cice_app has no grant on expired_at.
+    await assert.rejects(pool.query(`SET ROLE cice_app; SELECT set_config('cice.user_id', 'user-researcher', false);
+      UPDATE cice.exports SET expired_at = now() WHERE status = 'building'`), /permission denied/);
+    await pool.query('RESET ROLE');
   });
 });

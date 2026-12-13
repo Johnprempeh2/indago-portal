@@ -2,7 +2,7 @@
 // finished interviews, wait while it is built in the background, then download it. The server checks who may export
 // which survey, and records every export and download in the audit log.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FORMATS, checkExport, exportRequest, exportableSurveys, fileNameOf, keepExports, keptExports, pollDelay, versionText } from '../exports.mjs';
+import { FORMATS, checkExport, exportRequest, exportableSurveys, fileNameOf, keepExports, keptExports, keptUntilText, pollDelay, versionText } from '../exports.mjs';
 import { PageHeader, messageFor, saveBlob } from './parts.jsx';
 
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
@@ -67,9 +67,10 @@ export default function Exports({ api, storage = globalThis.sessionStorage, dela
         : <section className="cice-panel cice-empty"><h2>Nothing to export yet</h2><p>Launch a survey first. Its finished interviews can then be exported here.</p></section>}
       <section className="cice-panel" aria-labelledby="export-list">
         <h2 id="export-list" className="cice-panel__title">Your exports</h2>
-        <p className="cice-muted">Files are built on the server, so you can carry on working. This list stays while this browser tab is open. Every export and download is recorded.</p>
+        <p className="cice-muted">Files are built on the server, so you can carry on working. Each file is kept for 30 days, then deleted. This list stays while this browser tab is open. Every export and download is recorded.</p>
         {items.length
           ? <ul className="cice-links">{items.map(item => <ExportItem key={item.id} item={item} name={names.get(item.surveyId)} api={api} saveFile={saveFile}
+              onExpired={e => update(item.id, { status: 'expired', error: e.message })}
               onRetry={() => start(item.surveyId, { format: item.format, labels: item.labels, ...(item.version ? { version: item.version } : {}) })} />)}</ul>
           : <p className="cice-empty">No exports yet.</p>}
       </section>
@@ -145,7 +146,7 @@ function NewExport({ surveys, clients, onStart }) {
   </section>;
 }
 
-function ExportItem({ item, name, api, saveFile, onRetry }) {
+function ExportItem({ item, name, api, saveFile, onExpired, onRetry }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [done, setDone] = useState(false);
@@ -159,7 +160,9 @@ function ExportItem({ item, name, api, saveFile, onRetry }) {
       saveFile(fileNameOf(disposition, `survey-export.${item.format}`), blob);
       if (mounted.current) setDone(true);
     } catch (e) {
-      if (mounted.current) setError(e);
+      // The file passed its keep date while this tab was open: show it as expired, with "Run again".
+      if (e.code === 'expired') onExpired(e);
+      else if (mounted.current) setError(e);
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -183,13 +186,17 @@ function ExportItem({ item, name, api, saveFile, onRetry }) {
           <span className="cice-chip cice-chip--hold">{item.status === 'checking' ? 'Checking' : 'Building'}</span> The file is being built. This page checks for it.</p>}
         {item.status === 'ready' && <p className="cice-export__state">
           <span className="cice-chip cice-chip--good">Ready</span> {plural(item.rows ?? 0, 'response')}{done ? '. Downloaded.' : ''}</p>}
+        {item.status === 'expired' && <p className="cice-export__state">
+          <span className="cice-chip cice-chip--neutral">Expired</span> {item.error || 'This export file was deleted. Run the export again.'}</p>}
       </div>
+      {item.status === 'ready' && keptUntilText(item.expiresAt) && <p className="cice-muted cice-link__meta">{keptUntilText(item.expiresAt)}</p>}
       {item.pollError && item.status === 'building' && <p className="cice-problem">{item.pollError} Still trying.</p>}
       {item.status === 'failed' && <p className="cice-problem" role="alert">{item.error || 'The export stopped before it finished. Start it again.'}</p>}
       {error && <p className="cice-problem" role="alert">{messageFor(error)}</p>}
       <div className="cice-form__actions">
         {item.status === 'ready' && <button type="button" className="cice-btn cice-btn--sm" disabled={busy} onClick={download}>{busy ? 'Downloading…' : `Download ${format}`}</button>}
         {item.status === 'failed' && item.format && <button type="button" className="cice-btn cice-btn--quiet cice-btn--sm" disabled={busy} onClick={retry}>Start again</button>}
+        {item.status === 'expired' && item.format && <button type="button" className="cice-btn cice-btn--sm" disabled={busy} onClick={retry}>Run again</button>}
       </div>
     </div>
   </li>;
