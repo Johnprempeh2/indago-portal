@@ -8,6 +8,12 @@ import { bodyOf, fail, json } from './http.mjs';
 
 export const EXPORT_STORE = 'cice-exports';
 export const MAX_ROWS = 100_000;
+// John's decision on GRE-8088: export files are kept this many days after they are built, then deleted.
+export const EXPORT_KEEP_DAYS = 30;
+const DAY = 86_400_000;
+// The daily expiry job deletes at most this many files per run; any more go the next day.
+const EXPIRE_BATCH = 500;
+const EXPIRED = `This export file was deleted after ${EXPORT_KEEP_DAYS} days. Run the export again.`;
 // Not started this long after it was asked for: the background build never ran.
 const START_WINDOW = 2 * 60_000;
 // Background functions stop after 15 minutes.
@@ -24,11 +30,20 @@ const invalid = error => fail(400, 'invalid_request', error);
 const audit = (client, member, action, surveyId, detail) => client.query(
   'INSERT INTO cice.audit(actor, action, survey_id, detail) VALUES ($1, $2, $3, $4)', [member.id, action, surveyId, detail]);
 
+export const expiresAtOf = finishedAt => new Date(new Date(finishedAt).getTime() + EXPORT_KEEP_DAYS * DAY);
+// A file past its keep date is expired from that moment, even before the daily job deletes it.
+const isExpired = (row, now) => Boolean(row.expired_at) || expiresAtOf(row.finished_at).getTime() <= now;
+
 // What the screen sees. A build that never started, or ran past the background limit, reads as failed.
 export function exportOut(row, now = Date.now()) {
   const out = { id: row.id, surveyId: row.survey_id, format: row.format, labels: row.labels, version: row.version,
     createdAt: row.created_at };
-  if (row.status === 'ready') return { ...out, status: 'ready', rows: row.rows, downloadUrl: `/api/cice/exports/${row.id}/file` };
+  if (row.status === 'ready') {
+    const expiresAt = expiresAtOf(row.finished_at).toISOString();
+    return isExpired(row, now)
+      ? { ...out, status: 'expired', rows: row.rows, expiresAt, error: EXPIRED }
+      : { ...out, status: 'ready', rows: row.rows, expiresAt, downloadUrl: `/api/cice/exports/${row.id}/file` };
+  }
   const age = now - new Date(row.created_at).getTime();
   if (row.status === 'building' && (row.started_at || age <= START_WINDOW) && age <= BUILD_WINDOW) return { ...out, status: 'building' };
   return { ...out, status: 'failed', error: row.status === 'failed' && row.error ? row.error : 'The export stopped before it finished. Start it again.' };
@@ -63,17 +78,19 @@ export async function createExport(request, client, member, surveyId, deps) {
   };
 }
 
-// GET /exports/:id and GET /exports/:id/file.
+// GET /exports/:id and GET /exports/:id/file. Only the tests set deps.now.
 export async function handleExports(request, client, member, parts, deps) {
+  const now = deps.now?.() ?? Date.now();
   if (!EXPORTERS.includes(member.role)) return forbidden();
   const [, exportId, file] = parts;
   if (request.method !== 'GET' || !UUID.test(exportId ?? '') || parts.length > 3 || (parts.length === 3 && file !== 'file')) return notFound();
   const row = (await client.query(`SELECT id, survey_id, format, labels, version, status, blob_key, file_name, rows, error,
-    created_at, started_at FROM cice.exports WHERE id = $1`, [exportId])).rows[0];
+    created_at, started_at, finished_at, expired_at FROM cice.exports WHERE id = $1`, [exportId])).rows[0];
   if (!row) return notFound();
-  if (parts.length === 2) return json(exportOut(row));
+  if (parts.length === 2) return json(exportOut(row, now));
 
   if (row.status !== 'ready') return fail(409, 'not_ready', 'This export is not ready yet.');
+  if (isExpired(row, now)) return fail(410, 'expired', EXPIRED);
   const blob = await deps.exportStore().get(row.blob_key, { type: 'stream' });
   if (!blob) return fail(410, 'gone', 'This export file is no longer kept. Start a new export.');
   await audit(client, member, 'export_download', row.survey_id, { exportId: row.id, format: row.format });
@@ -147,4 +164,27 @@ export async function buildExport(exportId, transaction, store) {
     }
     return 'failed';
   }
+}
+
+// The daily cice-export-expiry function. Deletes the file of every ready export built more than EXPORT_KEEP_DAYS ago,
+// then marks its row expired; the row stays as the record of who exported what. The file goes first, so a failed
+// update is simply done again the next day. Safe to run twice: a deleted file is skipped by `expired_at IS NULL`, and
+// deleting a missing blob does nothing. `client` runs as the database owner (no member); `now` is only set by tests.
+export async function expireExports(client, store, now = Date.now()) {
+  const cutoff = new Date(now - EXPORT_KEEP_DAYS * DAY);
+  const { rows } = await client.query(`SELECT id, blob_key FROM cice.exports
+    WHERE status = 'ready' AND expired_at IS NULL AND finished_at <= $1 ORDER BY finished_at LIMIT $2`, [cutoff, EXPIRE_BATCH]);
+  let expired = 0;
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      await store.delete(row.blob_key);
+      expired += (await client.query('UPDATE cice.exports SET expired_at = now() WHERE id = $1 AND expired_at IS NULL', [row.id])).rowCount;
+    } catch (error) {
+      // One file that cannot go yet never holds up the rest; it is tried again the next day.
+      failed += 1;
+      console.error('CICE export file not expired', row.id, error?.code || error?.name);
+    }
+  }
+  return { expired, failed };
 }
