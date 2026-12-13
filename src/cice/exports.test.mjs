@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkExport, exportRequest, exportableSurveys, fileNameOf, keepExports, keptExports, pollDelay } from './exports.mjs';
+import { checkExport, exportRequest, exportableSurveys, fileNameOf, keepExports, keptExports, keptUntilText, pollDelay } from './exports.mjs';
 import { makeCiceApi } from './api.mjs';
 import { makeFixtureFetch } from './fixtures.mjs';
 
@@ -65,4 +65,10 @@ test('the fixture server answers exports as the real routes do', async () => {
   await assert.rejects(api.startExport(live, { format: 'csv', version: 9 }), /Version 9 is not a locked version/);
   await assert.rejects(api.startExport('5c1e8a40-7d2b-4b8e-8f10-2a9c6e1d0003', { format: 'csv' }), /Launch this survey/);
   await assert.rejects(makeCiceApi(makeFixtureFetch({ role: 'interviewer' })).startExport(live, { format: 'csv' }), { status: 403 });
+});
+
+test('the keep date reads as a plain day, and nothing for a missing or bad date', () => {
+  assert.equal(keptUntilText('2027-01-12T09:30:00Z'), 'Kept until 12 Jan 2027');
+  assert.equal(keptUntilText(undefined), '');
+  assert.equal(keptUntilText('not a date'), '');
 });

@@ -38,6 +38,14 @@ export function pollDelay(elapsedMs) {
   return 10_000;
 }
 
+// "Kept until 12 Jan 2027": the server deletes each file on that day (EXPORT_KEEP_DAYS after it was built).
+export function keptUntilText(expiresAt) {
+  const date = expiresAt ? new Date(expiresAt) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? `Kept until ${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`
+    : '';
+}
+
 export function versionText(version) {
   return version ? `Version ${version}` : 'Every version';
 }

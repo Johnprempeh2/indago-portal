@@ -170,10 +170,14 @@ export function fixtureMe(role = 'researcher') {
 // invented CSV; an SPSS request gets a note instead, because only the server writes .sav files.
 const exportOut = job => {
   const out = { id: job.id, surveyId: job.surveyId, format: job.format, labels: job.labels, version: job.version, createdAt: job.createdAt };
-  if (job.status === 'ready') return { ...out, status: 'ready', rows: job.rows, downloadUrl: `/api/cice/exports/${job.id}/file` };
+  // The server keeps each file EXPORT_KEEP_DAYS (30) after it is built.
+  const expiresAt = new Date(new Date(job.createdAt).getTime() + 30 * 86_400_000).toISOString();
+  if (job.status === 'ready') return { ...out, status: 'ready', rows: job.rows, expiresAt, downloadUrl: `/api/cice/exports/${job.id}/file` };
+  if (job.status === 'expired') return { ...out, status: 'expired', rows: job.rows, expiresAt, error: EXPORT_EXPIRED };
   if (job.status === 'failed') return { ...out, status: 'failed', error: job.error || 'The export could not be built. Try again.' };
   return { ...out, status: 'building' };
 };
+const EXPORT_EXPIRED = 'This export file was deleted after 30 days. Run the export again.';
 function exportFile(job, survey, own) {
   const slug = `${survey.name} ${survey.wave}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const name = `${slug}-${job.version ? `v${job.version}` : 'all'}`;
@@ -202,7 +206,8 @@ const FINISHED = ['complete', 'screened_out', 'over_quota'];
 // options.offline makes every call fail as a dropped connection does; it can be a function, read on each call.
 // options.linkBase is where link URLs point (the demo's own /demo/s/ page there).
 // options.exportProblem makes every export build fail with that message.
-export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false, offline = false, linkBase = 'https://example.test/s/', exportProblem = null } = {}) {
+// options.exportsExpire makes each ready export's file expire before it is downloaded, as after 30 days.
+export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = [], concurrent = false, offline = false, linkBase = 'https://example.test/s/', exportProblem = null, exportsExpire = false } = {}) {
   const me = fixtureMe(role);
   const surveys = SURVEYS.map(survey => ({ ...survey }));
   const stored = new Map(SURVEYS.map((survey, i) => [survey.id, {
@@ -362,6 +367,8 @@ export function makeFixtureFetch({ role = 'researcher', fail: forced, calls = []
         if (job.checks > 1) Object.assign(job, exportProblem ? { status: 'failed', error: exportProblem } : { status: 'ready' });
         return json(200, exportOut(job));
       }
+      if (job.status === 'ready' && exportsExpire) job.status = 'expired';
+      if (job.status === 'expired') return fail(410, 'expired', EXPORT_EXPIRED);
       if (job.status !== 'ready') return fail(409, 'not_ready', 'This export is not ready yet.');
       return exportFile(job, surveys.find(s => s.id === job.surveyId), stored.get(job.surveyId));
     }

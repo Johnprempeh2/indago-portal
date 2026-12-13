@@ -116,6 +116,7 @@ test('a researcher starts a labelled CSV of one version, waits, and downloads it
   const row = el.querySelector('.cice-export');
   assert.match(row.textContent, /Branch experience, wave 3CSVLabelsVersion 1/);
   assert.match(row.textContent, /Ready 107 responses/);
+  assert.match(row.textContent, /Kept until \d{1,2} [A-Z][a-z]{2} \d{4}/, 'the screen shows when the file is deleted');
   click(button(row, 'Download CSV'));
   await until(() => saved.length === 1, 'the download');
   assert.equal(saved[0].name, 'branch-experience-wave-3-wave-3-v1.csv');
@@ -157,6 +158,27 @@ test('a failed build shows the server reason and can start again', async () => {
   assert.match(el.querySelector('.cice-export [role=alert]').textContent, /Too many responses/);
   click(button(el, 'Start again'));
   await until(() => calls.filter(c => c.method === 'POST').length === 2, 'a second request');
+  await until(() => el.querySelectorAll('.cice-export').length === 2, 'both exports listed');
+  assert.deepEqual(warnings(), []);
+  unmount();
+});
+
+test('a file past 30 days shows as expired and can be run again', async () => {
+  const calls = [];
+  const saved = [];
+  const { el, warnings, unmount } = mount(lib.mountExports, { role: 'researcher', calls, exportsExpire: true }, { storage: memory(), saveFile: (name, blob) => saved.push(name) });
+  await until(() => el.querySelector('#new-export'), 'the export form');
+  click(button(el, 'Start the export'));
+  await until(() => el.querySelector('.cice-export[data-status=ready]'), 'the export to be ready');
+  click(button(el, 'Download CSV'));
+  await until(() => el.querySelector('.cice-export[data-status=expired]'), 'the expired export');
+  const row = el.querySelector('.cice-export');
+  assert.match(row.textContent, /Expired This export file was deleted after 30 days\. Run the export again\./);
+  assert.doesNotMatch(row.textContent, /Kept until/);
+  assert.equal(button(row, 'Download CSV'), undefined);
+  assert.deepEqual(saved, []);
+  click(button(row, 'Run again'));
+  await until(() => calls.filter(c => c.method === 'POST').length === 2, 'a new export');
   await until(() => el.querySelectorAll('.cice-export').length === 2, 'both exports listed');
   assert.deepEqual(warnings(), []);
   unmount();
